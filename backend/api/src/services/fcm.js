@@ -1,5 +1,6 @@
 import fs from 'fs';
-import admin from 'firebase-admin';
+import { initializeApp, cert, getApps } from 'firebase-admin/app';
+import { getMessaging } from 'firebase-admin/messaging';
 
 let fcmInitialized = false;
 
@@ -31,9 +32,9 @@ export function initFcm() {
       return false;
     }
 
-    if (admin.apps.length === 0) {
-      admin.initializeApp({
-        credential: admin.credential.cert(serviceAccount),
+    if (getApps().length === 0) {
+      initializeApp({
+        credential: cert(serviceAccount),
       });
     }
     fcmInitialized = true;
@@ -88,7 +89,7 @@ export async function sendFcmNotification(token, payload) {
   if (!fcmInitialized || !token) return { ok: false, stale: false };
 
   try {
-    await admin.messaging().send({
+    await getMessaging().send({
       token,
       ...buildFcmMessagePayload(payload),
     });
@@ -115,7 +116,7 @@ export async function sendFcmMulticast(tokens, payload) {
   }
 
   try {
-    const response = await admin.messaging().sendEachForMulticast({
+    const response = await getMessaging().sendEachForMulticast({
       tokens,
       ...buildFcmMessagePayload(payload),
     });
