@@ -14,21 +14,30 @@ router.get('/vapid-public-key', (req, res) => {
   res.json({ publicKey });
 });
 
-// POST /api/push/subscribe — Zapisz subskrypcję powiadomień
+// POST /api/push/subscribe — Zapisz subskrypcję powiadomień (Web Push lub FCM)
 router.post('/subscribe', requireAuth, async (req, res) => {
-  const { endpoint, keys } = req.body;
+  const { endpoint, keys, familyId: bodyFamilyId } = req.body;
   if (!endpoint || !keys?.p256dh || !keys?.auth) {
     return res.status(400).json({ error: 'Niekompletne dane subskrypcji' });
   }
 
   try {
+    let familyId = bodyFamilyId || null;
+    if (!familyId) {
+      const profRes = await query(
+        'SELECT family_id FROM profiles WHERE user_id = $1 LIMIT 1',
+        [req.userId]
+      );
+      familyId = profRes.rows[0]?.family_id || null;
+    }
+
     // Upsert po unikalnym endpoincie
     await query(
-      `INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth, updated_at)
-       VALUES ($1, $2, $3, $4, NOW())
+      `INSERT INTO push_subscriptions (user_id, family_id, endpoint, p256dh, auth, updated_at)
+       VALUES ($1, $2, $3, $4, $5, NOW())
        ON CONFLICT (endpoint) DO UPDATE
-       SET user_id = $1, p256dh = $3, auth = $4, updated_at = NOW()`,
-      [req.userId, endpoint, keys.p256dh, keys.auth]
+       SET user_id = $1, family_id = COALESCE($2, push_subscriptions.family_id), p256dh = $4, auth = $5, updated_at = NOW()`,
+      [req.userId, familyId, endpoint, keys.p256dh, keys.auth]
     );
 
     res.json({ success: true, message: 'Subskrypcja powiadomień zapisana' });

@@ -16,9 +16,6 @@ import {
   Bell,
   CheckCircle,
   X,
-  Smartphone,
-  HelpCircle,
-  Code,
   Terminal,
   RefreshCw,
   UserX,
@@ -28,8 +25,8 @@ import { AppLogsSection } from './AppLogsSection.jsx';
 import { addLog } from '../utils/logger.js';
 import { APP_VERSION } from '../utils/constants.js';
 import {
+  isNativeApp,
   getNotificationPermission,
-  requestNotificationPermission,
   checkPushSubscription,
   subscribeToPushNotifications,
   sendSystemNotification,
@@ -60,8 +57,8 @@ export function SettingsView({
   const [notifErrorDetails, setNotifErrorDetails] = useState(null);
   const [notifLoading, setNotifLoading] = useState(false);
   const [pushSubscribed, setPushSubscribed] = useState(false);
-  const [showSqlGuide, setShowSqlGuide] = useState(false);
   const [notifPermission, setNotifPermission] = useState('default');
+  const nativeAndroid = isNativeApp();
 
   const refreshNotificationStatus = useCallback(async () => {
     try {
@@ -136,57 +133,22 @@ export function SettingsView({
     };
   }, [refreshNotificationStatus]);
 
-  // Bezpośrednie wywołanie okna zapytania o uprawnienia systemowe
-  const handleRequestPermissionsOnly = async () => {
-    setNotifErrorDetails(null);
-    setNotifLoading(true);
-    addLog('info', 'Użytkownik kliknął prośbę o nadanie uprawnień systemowych...');
-
-    try {
-      const result = await requestNotificationPermission();
-      setNotifPermission(result);
-      if (result === 'granted') {
-        showToast('Zgoda na powiadomienia została udzielona!');
-        addLog('success', 'Uprawnienia do powiadomień przyznane.');
-        // Automatycznie kontynuuj rejestrację w Web Push
-        try {
-          const sub = await subscribeToPushNotifications(supabase, profile, family?.id);
-          setPushSubscribed(Boolean(sub));
-          showToast('Powiadomienia w tle zostały aktywowane!');
-        } catch (subErr) {
-          addLog('warn', `Błąd automatycznej subskrypcji po nadaniu uprawnień: ${subErr.message}`);
-        }
-      } else if (result === 'denied') {
-        setNotifErrorDetails('Powiadomienia zostały zablokowane w ustawieniach witryny lub przeglądarki. Aby je włączyć, przejdź do ustawień witryny i zezwól na powiadomienia.');
-        showToast('Uprawnienia zostały zablokowane.');
-      } else {
-        showToast('Nie udzielono zgody.');
-      }
-    } catch (err) {
-      setNotifErrorDetails(err?.message || 'Błąd podczas żądania uprawnień.');
-      showToast('Wystąpił błąd.');
-    } finally {
-      setNotifLoading(false);
-      refreshNotificationStatus();
-    }
-  };
-
   const handleEnableNotifications = async () => {
     setNotifErrorDetails(null);
     setNotifLoading(true);
-    addLog('info', 'Uruchomiono konfigurację powiadomień Web Push...');
+    addLog('info', 'Uruchomiono konfigurację powiadomień...');
 
     try {
       const sub = await subscribeToPushNotifications(supabase, profile, family?.id);
       const currentPerm = await getNotificationPermission();
       setNotifPermission(currentPerm);
       setPushSubscribed(Boolean(sub));
-      showToast('Powiadomienia Web Push w tle zostały aktywowane!');
-      addLog('success', 'Pomyślnie włączono i zsynchronizowano Web Push.');
+      showToast('Powiadomienia zostały włączone!');
+      addLog('success', 'Pomyślnie włączono powiadomienia.');
     } catch (e) {
       const errFormatted = `${e.name || 'Błąd'}: ${e.message || e}`;
-      addLog('error', `Błąd podczas włączania Web Push: ${errFormatted}`);
-      setNotifErrorDetails(e.message || 'Wystąpił problem z rejestracją powiadomień.');
+      addLog('error', `Błąd podczas włączania powiadomień: ${errFormatted}`);
+      setNotifErrorDetails(e.message || 'Wystąpił problem z aktywacją powiadomień.');
       showToast('Nie udało się włączyć powiadomień.');
     } finally {
       setNotifLoading(false);
@@ -195,32 +157,27 @@ export function SettingsView({
   };
 
   const handleSendTestNotification = async () => {
+    setNotifErrorDetails(null);
     try {
       addLog('info', 'Wysyłanie testowego powiadomienia...');
-      showToast('Wysyłanie powiadomienia testowego...');
-
       const shown = await sendSystemNotification('Rodzinny Planer 🔔', {
-        body: 'Test powiadomień systemowych działa perfekcyjnie!',
+        body: 'Testowe powiadomienie działa prawidłowo!',
+        tab: 'settings',
       });
 
-      if (!shown) {
-        addLog('warn', 'Powiadomienie lokalne nie mogło zostać wyświetlone, próba przez chmurę...');
-      }
-
-      if (supabase && family?.id) {
-        const { data, error } = await supabase.functions.invoke('send-push', {
-          body: {
-            family_id: family.id,
-            title: 'Test z Chmury (Web Push) 🔔',
-            body: 'Powiadomienia w tle z Supabase działają prawidłowo!',
-          },
+      if (shown) {
+        showToast('Wysłano testowe powiadomienie!');
+      } else if (!nativeAndroid && supabase?.push?.send) {
+        await supabase.push.send({
+          testOnly: true,
+          title: 'Rodzinny Planer 🔔',
+          body: 'Testowe powiadomienie z serwera działa prawidłowo!',
+          url: '/?tab=settings',
         });
-        if (error) {
-          addLog('warn', `Edge function zwróciła: ${error.message}`);
-        } else {
-          addLog('success', 'Wysłano żądanie Push do chmury Supabase!', data);
-          showToast('Wysłano sygnał Push przez chmurę!');
-        }
+        showToast('Wysłano powiadomienie testowe z serwera!');
+      } else {
+        setNotifErrorDetails('Najpierw włącz powiadomienia, aby przetestować ich wyświetlanie.');
+        showToast('Powiadomienia nie są jeszcze włączone.');
       }
     } catch (e) {
       addLog('error', `Błąd testu powiadomień: ${e.message}`);
@@ -229,12 +186,12 @@ export function SettingsView({
   };
 
   const handleDisableNotifications = async () => {
-    if (!confirm('Czy na pewno chcesz wyłączyć powiadomienia Push na tym urządzeniu?')) return;
+    if (!confirm('Czy na pewno chcesz wyłączyć powiadomienia na tym urządzeniu?')) return;
     setNotifLoading(true);
     try {
       await unsubscribeFromPushNotifications(supabase);
       setPushSubscribed(false);
-      showToast('Wyłączono powiadomienia Push na tym urządzeniu.');
+      showToast('Wyłączono powiadomienia na tym urządzeniu.');
     } catch (e) {
       showToast('Błąd wyłączania powiadomień: ' + e.message);
     } finally {
@@ -545,7 +502,7 @@ export function SettingsView({
         )}
       </div>
 
-      {/* SEKCJA 4: Powiadomienia w tle (Web Push) */}
+      {/* SEKCJA 4: Powiadomienia */}
       <div className="bg-[#1E1E22] border border-[#33333C] rounded-2xl overflow-hidden transition-all shadow-sm">
         <button
           type="button"
@@ -557,9 +514,13 @@ export function SettingsView({
               <Bell size={18} />
             </div>
             <div>
-              <div className="text-sm font-bold text-stone-100">Powiadomienia w tle (Web Push)</div>
+              <div className="text-sm font-bold text-stone-100">Powiadomienia</div>
               <div className="text-xs text-stone-400">
-                {pushSubscribed ? 'Aktywne w chmurze' : 'Konfiguracja alertów na telefon'}
+                {pushSubscribed
+                  ? 'Aktywne na tym urządzeniu'
+                  : notifPermission === 'denied'
+                  ? 'Zablokowane w systemie'
+                  : 'Wyłączone — kliknij, aby skonfigurować'}
               </div>
             </div>
           </div>
@@ -573,188 +534,100 @@ export function SettingsView({
         </button>
 
         {expandedSection === 'notifications' && (
-          <div className="p-4 pt-3 border-t border-[#33333C] space-y-4 bg-stone-900/40">
-            <div className="flex items-center justify-between">
-              <span className="text-xs text-stone-400 font-medium">Status urządzenia</span>
-              <div className="flex items-center gap-3">
-                <button
-                  type="button"
-                  onClick={refreshNotificationStatus}
-                  className="text-[11px] text-stone-400 hover:text-stone-200 flex items-center gap-1 transition"
-                  title="Odśwież status uprawnień"
-                >
-                  <RefreshCw size={12} className={notifLoading ? 'animate-spin' : ''} /> Odśwież status
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowSqlGuide(!showSqlGuide)}
-                  className="text-[11px] text-amber-400 hover:underline flex items-center gap-1"
-                >
-                  <HelpCircle size={13} /> Instrukcja chmury
-                </button>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-              <div className="bg-stone-900/90 p-3 rounded-xl border border-stone-800 space-y-2">
-                <div className="flex items-center justify-between">
-                  <div className="text-stone-400 font-medium">Uprawnienia systemowe</div>
-                  <button
-                    type="button"
-                    onClick={refreshNotificationStatus}
-                    className="text-stone-500 hover:text-stone-300 p-0.5 rounded"
-                    title="Sprawdź ponownie uprawnienia"
-                  >
-                    <RefreshCw size={12} />
-                  </button>
-                </div>
-                <div className="font-semibold flex items-center gap-1.5">
-                  {notifPermission === 'granted' && (
-                    <>
-                      <CheckCircle size={15} className="text-emerald-400 shrink-0" />{' '}
-                      <span className="text-emerald-400">Zezwolono (Aktywne)</span>
-                    </>
-                  )}
-                  {notifPermission === 'denied' && (
-                    <>
-                      <X size={15} className="text-red-400 shrink-0" /> <span className="text-red-400">Zablokowane</span>
-                    </>
-                  )}
-                  {notifPermission === 'default' && (
-                    <>
-                      <AlertCircle size={15} className="text-amber-400 shrink-0" />{' '}
-                      <span className="text-amber-400">Wymaga zgody w aplikacji</span>
-                    </>
-                  )}
-                  {notifPermission === 'unsupported' && <span className="text-stone-500">Brak wsparcia w przeglądarce</span>}
-                </div>
-                {notifPermission === 'default' && (
-                  <button
-                    type="button"
-                    onClick={handleRequestPermissionsOnly}
-                    disabled={notifLoading}
-                    className="w-full mt-1.5 py-1.5 px-2.5 bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 rounded-lg text-[11px] font-semibold transition flex items-center justify-center gap-1.5 active:scale-95"
-                  >
-                    <Bell size={12} /> Nadaj uprawnienia teraz
-                  </button>
+          <div className="p-4 pt-3 border-t border-[#33333C] space-y-3.5 bg-stone-900/40">
+            <div className="flex items-center justify-between bg-stone-900/90 p-3 rounded-xl border border-stone-800">
+              <div className="flex items-center gap-2 text-xs font-semibold">
+                {pushSubscribed ? (
+                  <>
+                    <CheckCircle size={16} className="text-emerald-400 shrink-0" />
+                    <span className="text-emerald-400">Powiadomienia aktywne</span>
+                  </>
+                ) : notifPermission === 'denied' ? (
+                  <>
+                    <X size={16} className="text-red-400 shrink-0" />
+                    <span className="text-red-400">Zablokowane w ustawieniach</span>
+                  </>
+                ) : notifPermission === 'unsupported' ? (
+                  <>
+                    <AlertCircle size={16} className="text-stone-500 shrink-0" />
+                    <span className="text-stone-400">Nieobsługiwane na tym urządzeniu</span>
+                  </>
+                ) : (
+                  <>
+                    <AlertCircle size={16} className="text-amber-400 shrink-0" />
+                    <span className="text-amber-400">Powiadomienia wyłączone</span>
+                  </>
                 )}
               </div>
 
-              <div className="bg-stone-900/90 p-3 rounded-xl border border-stone-800 space-y-2">
-                <div className="text-stone-400 font-medium">Subskrypcja Push (w tle)</div>
-                <div className="font-semibold flex items-center gap-1.5">
-                  {pushSubscribed ? (
-                    <>
-                      <CheckCircle size={15} className="text-emerald-400 shrink-0" />{' '}
-                      <span className="text-emerald-400">Aktywna w chmurze</span>
-                    </>
-                  ) : (
-                    <>
-                      <AlertCircle size={15} className="text-amber-400 shrink-0" />{' '}
-                      <span className="text-amber-400">Niepołączona</span>
-                    </>
-                  )}
-                </div>
-                {notifPermission === 'granted' && !pushSubscribed && (
-                  <div className="text-[11px] text-amber-400/90 flex items-center gap-1">
-                    <span>Kliknij poniższy przycisk, aby połączyć urządzenie z chmurą.</span>
-                  </div>
-                )}
-              </div>
+              <button
+                type="button"
+                onClick={refreshNotificationStatus}
+                className="text-[11px] text-stone-400 hover:text-stone-200 flex items-center gap-1 transition"
+                title="Odśwież status uprawnień"
+              >
+                <RefreshCw size={12} className={notifLoading ? 'animate-spin' : ''} /> Odśwież
+              </button>
             </div>
-
-            {notifPermission === 'default' && (
-              <div className="bg-amber-950/40 border border-amber-800/60 p-3 rounded-xl text-xs text-amber-200 space-y-1.5">
-                <div className="font-bold flex items-center gap-1.5 text-amber-300">
-                  <Smartphone size={14} /> Dlaczego wyświetla się &quot;Wymaga zgody&quot; na Androidzie?
-                </div>
-                <p className="leading-relaxed text-[11px] text-amber-200/90">
-                  Nawet jeśli masz włączone powiadomienia w Ustawieniach Androida, system bezpieczeństwa przeglądarki wymaga jednorazowego potwierdzenia zgody w oknie dialogowym. Kliknij <strong className="text-white">„Zezwól na powiadomienia i włącz Web Push”</strong> poniżej.
-                </p>
-              </div>
-            )}
 
             {notifPermission === 'denied' && (
-              <div className="bg-red-950/40 border border-red-800/60 p-3 rounded-xl text-xs text-red-200 space-y-1.5">
+              <div className="bg-red-950/40 border border-red-800/60 p-3 rounded-xl text-xs text-red-200 space-y-1">
                 <div className="font-bold flex items-center gap-1.5 text-red-300">
-                  <X size={14} /> Powiadomienia są zablokowane
+                  <X size={14} /> Brak zgody systemowej
                 </div>
                 <p className="leading-relaxed text-[11px] text-red-200/90">
-                  W przeglądarce lub systemie cofnięto zgodę na powiadomienia dla tej strony. Wejdź w Ustawienia telefonu &rarr; Aplikacje &rarr; Przeglądarka / Rodzinny Planer &rarr; Uprawnienia &rarr; Powiadomienia &rarr; Zezwól, a następnie kliknij przycisk „Odśwież status”.
+                  {nativeAndroid
+                    ? 'Wejdź w Ustawienia telefonu → Aplikacje → Rodzinny Planer → Powiadomienia → Zezwól, a następnie kliknij „Odśwież”.'
+                    : 'Zezwól na powiadomienia w ustawieniach przeglądarki lub ekranu głównego (PWA), a następnie kliknij „Odśwież”.'}
                 </p>
               </div>
             )}
 
-            <div className="flex flex-wrap gap-2 pt-1">
-              <button
-                type="button"
-                onClick={handleEnableNotifications}
-                disabled={notifLoading || notifPermission === 'unsupported'}
-                className="flex-1 py-2.5 px-4 bg-amber-500 text-stone-950 rounded-xl text-xs font-bold hover:bg-amber-400 transition flex items-center justify-center gap-1.5 disabled:opacity-50 min-w-[160px] active:scale-95 shadow-sm"
-              >
-                <Smartphone size={14} />{' '}
-                {notifLoading
-                  ? 'Aktywowanie...'
-                  : notifPermission === 'default'
-                  ? 'Zezwól na powiadomienia i włącz Web Push'
-                  : pushSubscribed
-                  ? 'Odśwież połączenie z chmurą'
-                  : 'Włącz Web Push w tle'}
-              </button>
-
-              <button
-                type="button"
-                onClick={handleSendTestNotification}
-                disabled={notifLoading}
-                className="py-2.5 px-3.5 bg-stone-800 text-stone-200 border border-stone-700 rounded-xl text-xs font-bold hover:bg-stone-700 transition flex items-center justify-center gap-1.5 active:scale-95"
-              >
-                <Bell size={14} /> Test
-              </button>
-
-              {pushSubscribed && (
+            <div className="flex flex-wrap gap-2">
+              {!pushSubscribed ? (
+                <button
+                  type="button"
+                  onClick={handleEnableNotifications}
+                  disabled={notifLoading || notifPermission === 'unsupported'}
+                  className="flex-1 py-2.5 px-4 bg-amber-500 text-stone-950 rounded-xl text-xs font-bold hover:bg-amber-400 transition flex items-center justify-center gap-1.5 disabled:opacity-50 min-w-[160px] active:scale-95 shadow-sm"
+                >
+                  <Bell size={14} />
+                  {notifLoading ? 'Włączanie...' : 'Włącz powiadomienia'}
+                </button>
+              ) : (
                 <button
                   type="button"
                   onClick={handleDisableNotifications}
                   disabled={notifLoading}
-                  className="py-2.5 px-3 bg-stone-900 text-red-400 border border-red-900/40 rounded-xl text-xs font-semibold hover:bg-red-950/40 transition active:scale-95"
-                  title="Wyłącz na tym telefonie"
+                  className="py-2.5 px-4 bg-stone-900 text-red-400 border border-red-900/40 rounded-xl text-xs font-semibold hover:bg-red-950/40 transition active:scale-95"
                 >
-                  Wyłącz
+                  Wyłącz powiadomienia
                 </button>
               )}
+
+              <button
+                type="button"
+                onClick={handleSendTestNotification}
+                disabled={notifLoading || !pushSubscribed}
+                className="py-2.5 px-3.5 bg-stone-800 text-stone-200 border border-stone-700 rounded-xl text-xs font-bold hover:bg-stone-700 transition flex items-center justify-center gap-1.5 disabled:opacity-40 active:scale-95"
+              >
+                <Bell size={14} /> Wyślij test
+              </button>
             </div>
 
             {notifErrorDetails && (
               <div className="bg-red-950/50 border border-red-900/60 p-3 rounded-xl text-xs text-red-300 space-y-1">
                 <div className="font-bold flex items-center gap-1 text-red-400">
-                  <AlertCircle size={14} /> Wykryty problem z powiadomieniami:
+                  <AlertCircle size={14} /> Problem z powiadomieniami:
                 </div>
                 <p className="leading-relaxed">{notifErrorDetails}</p>
               </div>
             )}
 
-            {showSqlGuide && (
-              <div className="bg-stone-900 p-4 rounded-xl border border-amber-500/30 text-xs text-stone-300 space-y-3">
-                <div className="font-bold text-amber-400 flex items-center gap-1.5">
-                  <Code size={15} /> Jak działa Web Push przy zamkniętej aplikacji?
-                </div>
-                <p className="text-stone-300 leading-relaxed text-[11px]">
-                  Gdy zamykasz aplikację, Twój telefon rejestruje token subskrypcji w tabeli{' '}
-                  <code className="bg-stone-800 px-1 py-0.5 rounded text-amber-300">push_subscriptions</code> w
-                  Supabase. Aby serwer Supabase sam wysyłał powiadomienia o terminach i wydarzeniach, uruchom plik{' '}
-                  <code className="bg-stone-800 px-1 py-0.5 rounded text-amber-300">
-                    supabase_notifications_setup.sql
-                  </code>{' '}
-                  w SQL Editorze w Supabase.
-                </p>
-              </div>
-            )}
-
             <p className="text-[11px] text-stone-400 leading-relaxed bg-stone-900/70 p-3 rounded-xl border border-stone-800">
-              <strong>Wskazówka (Działanie jak aplikacja ze sklepu):</strong> Na telefonie (Android / iPhone) w menu
-              przeglądarki wybierz <span className="text-amber-400 font-medium">&quot;Dodaj do ekranu głównego&quot;</span> /{' '}
-              <span className="text-amber-400 font-medium">&quot;Zainstaluj aplikację&quot;</span>. Dzięki temu system
-              operacyjny traktuje aplikację jako PWA i nie ubija powiadomień w tle.
+              {nativeAndroid
+                ? 'Tryb natywny Android: powiadomienia o przypomnieniach i zmianach rodziny wyświetlają się bezpośrednio jako alerty systemowe.'
+                : 'Tryb PWA: na iPhonie (Safari) dodaj aplikację do ekranu głównego („Udostępnij → Do ekranu początkowego”), aby otrzymywać powiadomienia Web Push w tle.'}
             </p>
           </div>
         )}

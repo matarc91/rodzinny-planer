@@ -6,6 +6,7 @@ import { fileURLToPath } from 'url';
 import { WebSocketServer } from 'ws';
 import { query, pool, initSchema } from './db.js';
 import { initWebPush } from './services/webpush.js';
+import { initFcm } from './services/fcm.js';
 import { handleConnection } from './services/websocket.js';
 import authRoutes from './routes/auth.js';
 import familiesRoutes from './routes/families.js';
@@ -18,8 +19,9 @@ const publicDir = path.resolve(__dirname, '../public');
 const app = express();
 const port = process.env.PORT || 3000;
 
-// Inicjalizacja Web Push VAPID
+// Inicjalizacja Web Push VAPID oraz Firebase FCM
 initWebPush();
+initFcm();
 
 // Automatyczna inicjalizacja / migracja schematu bazy danych
 initSchema().catch((err) => console.error('[DB] Błąd initSchema:', err.message));

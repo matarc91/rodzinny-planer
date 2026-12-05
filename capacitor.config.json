@@ -1,0 +1,11 @@
+{
+  "appId": "pl.rodzinnyplaner.app",
+  "appName": "Rodzinny Planer",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "backgroundColor": "#121214"
+  }
+}

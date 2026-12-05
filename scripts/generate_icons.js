@@ -143,6 +143,50 @@ async function run() {
     .png({ quality: 100 })
     .toFile(path.join(publicDir, 'badge.png'));
   console.log('✓ Wygenerowano public/badge.png (96x96)');
+
+  // 3. Generowanie ikon launchera dla Androida (jeśli istnieje katalog android/)
+  const androidResDir = path.resolve('android/app/src/main/res');
+  if (fs.existsSync(androidResDir)) {
+    const densities = [
+      { folder: 'mipmap-mdpi', size: 48, fgSize: 108 },
+      { folder: 'mipmap-hdpi', size: 72, fgSize: 162 },
+      { folder: 'mipmap-xhdpi', size: 96, fgSize: 216 },
+      { folder: 'mipmap-xxhdpi', size: 144, fgSize: 324 },
+      { folder: 'mipmap-xxxhdpi', size: 192, fgSize: 432 },
+    ];
+
+    for (const { folder, size, fgSize } of densities) {
+      const targetDir = path.join(androidResDir, folder);
+      if (!fs.existsSync(targetDir)) continue;
+
+      await sharp(svgBuffer)
+        .resize(size, size)
+        .png({ quality: 100 })
+        .toFile(path.join(targetDir, 'ic_launcher.png'));
+
+      await sharp(svgBuffer)
+        .resize(size, size)
+        .png({ quality: 100 })
+        .toFile(path.join(targetDir, 'ic_launcher_round.png'));
+
+      // Foreground dla Adaptive Icon (66% bezpiecznego obszaru w środku)
+      const innerSize = Math.round(fgSize * 0.68);
+      const pad = Math.round((fgSize - innerSize) / 2);
+      const innerBuf = await sharp(svgBuffer).resize(innerSize, innerSize).png().toBuffer();
+      await sharp({
+        create: {
+          width: fgSize,
+          height: fgSize,
+          channels: 4,
+          background: { r: 0, g: 0, b: 0, alpha: 0 },
+        },
+      })
+        .composite([{ input: innerBuf, top: pad, left: pad }])
+        .png({ quality: 100 })
+        .toFile(path.join(targetDir, 'ic_launcher_foreground.png'));
+    }
+    console.log('✓ Wygenerowano ikony Android (mipmap-mdpi .. mipmap-xxxhdpi)');
+  }
 }
 
 run().catch((err) => {

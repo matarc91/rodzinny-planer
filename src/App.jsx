@@ -1,4 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
+import { App as CapacitorApp } from '@capacitor/app';
+import { StatusBar, Style } from '@capacitor/status-bar';
 import {
   Clock,
   Calendar,
@@ -23,7 +25,15 @@ import {
 import { getSupabaseClient } from './utils/supabaseClient.js';
 import { apiClient } from './api.js';
 import { addLog } from './utils/logger.js';
-import { getInitialSentReminders, recordFamilyNotification, sendSystemNotification } from './utils/pushService.js';
+import {
+  getInitialSentReminders,
+  isNativeApp,
+  initNotificationListeners,
+  recordFamilyNotification,
+  sendSystemNotification,
+  scheduleNativeReminders,
+  initFcmPushIfConfigured,
+} from './utils/pushService.js';
 import { addNotificationHistoryItem, getUnreadCount } from './utils/notificationHistory.js';
 import { NotificationCenterModal } from './components/ui/NotificationCenterModal.jsx';
 
@@ -106,6 +116,58 @@ export default function App() {
     (window.location.hash.includes('type=recovery') || window.location.search.includes('type=recovery'))
   );
   const [isNotificationCenterOpen, setIsNotificationCenterOpen] = useState(false);
+
+  const backStateRef = useRef({});
+  backStateRef.current = {
+    isMoreMenuOpen,
+    modalPayload,
+    detailEvent,
+    detailTask,
+    editingPerson,
+    isNotificationCenterOpen,
+    tab,
+  };
+
+  useEffect(() => {
+    if (!isNativeApp()) return;
+    let backHandle = null;
+    let stateHandle = null;
+
+    CapacitorApp.addListener('backButton', () => {
+      const s = backStateRef.current;
+      if (s.modalPayload) return setModalPayload(null);
+      if (s.detailEvent) return setDetailEvent(null);
+      if (s.detailTask) return setDetailTask(null);
+      if (s.editingPerson) return setEditingPerson(null);
+      if (s.isNotificationCenterOpen) return setIsNotificationCenterOpen(false);
+      if (s.isMoreMenuOpen) return setIsMoreMenuOpen(false);
+      if (s.tab !== 'today') return setTab('today');
+      CapacitorApp.minimizeApp().catch(() => {});
+    })
+      .then((h) => {
+        backHandle = h;
+      })
+      .catch(() => {});
+
+    CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+      if (isActive && supabaseClient?.activeFamilyId && supabaseClient?.syncPendingChanges) {
+        supabaseClient.syncPendingChanges(supabaseClient.activeFamilyId);
+      }
+    })
+      .then((h) => {
+        stateHandle = h;
+      })
+      .catch(() => {});
+
+    if (session && family?.id) {
+      initFcmPushIfConfigured(supabaseClient);
+    }
+
+    return () => {
+      backHandle?.remove?.().catch(() => {});
+      stateHandle?.remove?.().catch(() => {});
+    };
+  }, [session, family?.id]);
   const [unreadNotifCount, setUnreadNotifCount] = useState(() => getUnreadCount());
   const [syncStatus, setSyncStatus] = useState(() => apiClient.syncStatus || 'synced');
 
@@ -184,8 +246,20 @@ export default function App() {
       navigator.serviceWorker.addEventListener('message', handleSWMessage);
     }
     window.addEventListener('popstate', handlePopState);
+    const cleanupNativeNotif = initNotificationListeners((targetTab) => {
+      if (['today', 'calendar', 'tasks', 'shopping', 'notes', 'wall', 'budget', 'settings'].includes(targetTab)) {
+        setTab(targetTab);
+      }
+    });
+
+    if (isNativeApp()) {
+      StatusBar.setStyle({ style: Style.Dark }).catch(() => {});
+      StatusBar.setBackgroundColor({ color: '#121214' }).catch(() => {});
+      StatusBar.setOverlaysWebView({ overlay: false }).catch(() => {});
+    }
 
     return () => {
+      cleanupNativeNotif();
       if ('serviceWorker' in navigator) {
         navigator.serviceWorker.removeEventListener('message', handleSWMessage);
       }
@@ -385,8 +459,72 @@ export default function App() {
 
     checkReminders();
     const interval = setInterval(checkReminders, 20000);
+
+    // Na natywnym Androidzie planujemy przypomnienia w AlarmManager (działają też po ubiciu aplikacji)
+    if (isNativeApp() && profile?.person_id) {
+      const upcoming = [];
+      const now = new Date();
+      const today = toDateStr(now);
+
+      if (Array.isArray(data.events)) {
+        for (let offset = 0; offset < 7; offset++) {
+          const dateStr = addDaysStr(today, offset);
+          data.events.forEach((ev) => {
+            if (!ev.personIds?.includes(profile.person_id)) return;
+            const reminderHours = ev.reminder?.hours ?? ev.reminderHours;
+            if (reminderHours === null || reminderHours === undefined) return;
+            if (!occursOnDate(ev, dateStr)) return;
+
+            const timeStr = ev.time || '09:00';
+            const [yh, mh, dh] = dateStr.split('-').map(Number);
+            const [hh, mm] = timeStr.split(':').map(Number);
+            const eventDate = new Date(yh, mh - 1, dh, hh, mm, 0);
+            const reminderAt = eventDate.getTime() - Number(reminderHours) * 60 * 60 * 1000;
+            if (reminderAt > now.getTime() + 5000) {
+              const label =
+                reminderHours === 0 ? 'Teraz' : reminderHours === 24 ? 'Jutro' : `Za ${reminderHours} godz.`;
+              upcoming.push({
+                title: 'Nadchodzące wydarzenie 🔔',
+                body: `${label}: "${ev.title}"${ev.time ? ' (' + ev.time + ')' : ''}`,
+                at: reminderAt,
+                tab: 'calendar',
+              });
+            }
+          });
+        }
+      }
+
+      if (Array.isArray(data.tasks)) {
+        data.tasks.forEach((t) => {
+          if (!t.personIds?.includes(profile.person_id)) return;
+          if (isTaskDoneForPeriod(t, today)) return;
+          const reminderHours = t.reminder?.hours ?? t.reminderHours;
+          if (reminderHours === null || reminderHours === undefined) return;
+
+          const dateStr = t.dueDate || today;
+          const timeStr = t.time || '09:00';
+          const [yh, mh, dh] = dateStr.split('-').map(Number);
+          const [hh, mm] = timeStr.split(':').map(Number);
+          const taskDate = new Date(yh, mh - 1, dh, hh, mm, 0);
+          const reminderAt = taskDate.getTime() - Number(reminderHours) * 60 * 60 * 1000;
+          if (reminderAt > now.getTime() + 5000) {
+            const label =
+              reminderHours === 0 ? 'Teraz' : reminderHours === 24 ? 'Jutro' : `Za ${reminderHours} godz.`;
+            upcoming.push({
+              title: 'Przypomnienie o zadaniu 📝',
+              body: `${label}: "${t.title}"`,
+              at: reminderAt,
+              tab: 'tasks',
+            });
+          }
+        });
+      }
+
+      scheduleNativeReminders(upcoming);
+    }
+
     return () => clearInterval(interval);
-  }, [data, deliverNotification, markReminderSent]);
+  }, [data, profile?.person_id, deliverNotification, markReminderSent]);
 
   // Zaawansowana detekcja zmian (DODANE, ZMODYFIKOWANE, USUNIĘTE)
   // z precyzyjnym podziałem na odbiorców (Tablica = cała rodzina, Zadania/Wydarzenia = przypisani domownicy)

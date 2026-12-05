@@ -42,11 +42,21 @@ function setStoredUser(user) {
 export class ApiClient {
   constructor(baseUrl) {
     // Określenie adresu bazowego API
-    // Jeśli nie podano: czytamy z VITE_API_URL lub używamy relatywnego /api
+    // Priorytet: argument konstruktora -> localStorage (rp_api_url) -> VITE_API_URL -> relatywne /api (PWA)
     const envUrl = typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_URL;
-    let url = baseUrl || envUrl || '/api';
+    const storedApiUrl = typeof window !== 'undefined' ? localStorage.getItem(`${API_STORAGE_PREFIX}api_url`) : null;
+    let url = baseUrl || storedApiUrl || envUrl || '/api';
     if (url.endsWith('/')) url = url.slice(0, -1);
     this.baseUrl = url;
+
+    if (
+      typeof window !== 'undefined' &&
+      window.Capacitor?.isNativePlatform?.() &&
+      !this.baseUrl.startsWith('http://') &&
+      !this.baseUrl.startsWith('https://')
+    ) {
+      console.warn('[API] Uruchomiono w aplikacji natywnej Android bez pełnego VITE_API_URL. Ustaw VITE_API_URL w pliku .env.android.');
+    }
 
     this.token = getStoredToken();
     this.user = getStoredUser();

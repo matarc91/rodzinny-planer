@@ -1,5 +1,6 @@
 import webpush from 'web-push';
 import { query } from '../db.js';
+import { isFcmInitialized, sendFcmNotification, sendFcmMulticast } from './fcm.js';
 
 let initialized = false;
 
@@ -29,6 +30,16 @@ export function initWebPush() {
  * @returns {Promise<boolean>}
  */
 export async function sendPushNotification(subscription, payload) {
+  if (subscription?.endpoint?.startsWith('fcm://')) {
+    if (!isFcmInitialized()) return false;
+    const token = subscription.endpoint.slice(6);
+    const res = await sendFcmNotification(token, payload);
+    if (res.stale) {
+      await query('DELETE FROM push_subscriptions WHERE endpoint = $1', [subscription.endpoint]).catch(() => {});
+    }
+    return res.ok;
+  }
+
   if (!initialized) return false;
   try {
     const notification = JSON.stringify({
@@ -55,7 +66,7 @@ export async function sendPushNotification(subscription, payload) {
  * @param {{ title: string, body: string, url: string, tag?: string }} payload
  */
 export async function sendPushToFamily(familyId, excludeUserId, payload) {
-  if (!initialized) return 0;
+  if (!initialized && !isFcmInitialized()) return 0;
 
   try {
     const { rows } = await query(
@@ -68,32 +79,51 @@ export async function sendPushToFamily(familyId, excludeUserId, payload) {
 
     if (rows.length === 0) return 0;
 
-    const notification = JSON.stringify({
-      title: payload.title || 'Rodzinny Planer 🔔',
-      body: payload.body || '',
-      icon: '/favicon.svg',
-      badge: '/badge-72.png',
-      tag: payload.tag || `rp_${Date.now()}`,
-      data: { url: payload.url || '/' },
-    });
+    const webPushRows = rows.filter((sub) => !sub.endpoint.startsWith('fcm://'));
+    const fcmRows = rows.filter((sub) => sub.endpoint.startsWith('fcm://'));
 
-    const results = await Promise.allSettled(
-      rows.map((sub) =>
-        webpush.sendNotification(
-          {
-            endpoint: sub.endpoint,
-            keys: { p256dh: sub.p256dh, auth: sub.auth },
-          },
-          notification,
-          { TTL: 60 * 60 * 24 } // 24h
+    let webSent = 0;
+    let fcmSent = 0;
+    const staleEndpoints = [];
+
+    if (initialized && webPushRows.length > 0) {
+      const notification = JSON.stringify({
+        title: payload.title || 'Rodzinny Planer 🔔',
+        body: payload.body || '',
+        icon: '/favicon.svg',
+        badge: '/badge-72.png',
+        tag: payload.tag || `rp_${Date.now()}`,
+        data: { url: payload.url || '/' },
+      });
+
+      const results = await Promise.allSettled(
+        webPushRows.map((sub) =>
+          webpush.sendNotification(
+            {
+              endpoint: sub.endpoint,
+              keys: { p256dh: sub.p256dh, auth: sub.auth },
+            },
+            notification,
+            { TTL: 60 * 60 * 24 } // 24h
+          )
         )
-      )
-    );
+      );
 
-    // Usuń nieaktywne subskrypcje (410 Gone / 404 Not Found)
-    const staleEndpoints = rows
-      .filter((_, i) => results[i].status === 'rejected' && (results[i].reason?.statusCode === 410 || results[i].reason?.statusCode === 404))
-      .map((s) => s.endpoint);
+      webPushRows.forEach((sub, i) => {
+        if (results[i].status === 'fulfilled') {
+          webSent++;
+        } else if (results[i].reason?.statusCode === 410 || results[i].reason?.statusCode === 404) {
+          staleEndpoints.push(sub.endpoint);
+        }
+      });
+    }
+
+    if (isFcmInitialized() && fcmRows.length > 0) {
+      const tokens = fcmRows.map((sub) => sub.endpoint.slice(6));
+      const fcmResult = await sendFcmMulticast(tokens, payload);
+      fcmSent = fcmResult.sent;
+      fcmResult.staleTokens.forEach((t) => staleEndpoints.push(`fcm://${t}`));
+    }
 
     if (staleEndpoints.length > 0) {
       await query(
@@ -103,11 +133,11 @@ export async function sendPushToFamily(familyId, excludeUserId, payload) {
       console.log(`[PUSH] Usunięto ${staleEndpoints.length} wygasłych subskrypcji.`);
     }
 
-    const sent = results.filter((r) => r.status === 'fulfilled').length;
-    console.log(`[PUSH] Wysłano powiadomienie do ${sent}/${rows.length} urządzeń rodziny ${familyId}.`);
-    return sent;
+    const totalSent = webSent + fcmSent;
+    console.log(`[PUSH] Wysłano powiadomienie do ${totalSent}/${rows.length} urządzeń rodziny ${familyId} (Web: ${webSent}, FCM: ${fcmSent}).`);
+    return totalSent;
   } catch (err) {
-    console.error('[PUSH] Błąd wysyłania Web Push do rodziny:', err.message);
+    console.error('[PUSH] Błąd wysyłania powiadomień do rodziny:', err.message);
     return 0;
   }
 }

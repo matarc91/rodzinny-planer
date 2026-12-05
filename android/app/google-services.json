@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "533634374056",
+    "project_id": "planer-rodzinny-e166c",
+    "storage_bucket": "planer-rodzinny-e166c.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:533634374056:android:e27774eeebc88899db659d",
+        "android_client_info": {
+          "package_name": "pl.rodzinnyplaner.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyB-x3IiMDdQsr1kV0dFn8vMVF2wj92f80Q"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

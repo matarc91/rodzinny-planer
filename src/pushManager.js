@@ -1,5 +1,49 @@
+import { Capacitor } from '@capacitor/core';
+import { LocalNotifications } from '@capacitor/local-notifications';
+import { PushNotifications } from '@capacitor/push-notifications';
 import { addLog } from './logger.js';
 import { apiClient } from './api.js';
+
+const NATIVE_NOTIF_ENABLED_KEY = 'rp_native_notifications_enabled';
+const NATIVE_SCHEDULED_IDS_KEY = 'rp_native_scheduled_ids';
+const ANDROID_CHANNEL_ID = 'rodzinny_planer_default';
+let channelInitialized = false;
+let fcmInitialized = false;
+
+export function isNativeApp() {
+  try {
+    return Boolean(Capacitor?.isNativePlatform?.());
+  } catch {
+    return false;
+  }
+}
+
+async function ensureAndroidNotificationChannel() {
+  if (!isNativeApp() || channelInitialized) return;
+  try {
+    await LocalNotifications.createChannel({
+      id: ANDROID_CHANNEL_ID,
+      name: 'Rodzinny Planer',
+      description: 'Przypomnienia o wydarzeniach, zadaniach i zmianach w rodzinie',
+      importance: 4,
+      visibility: 1,
+      vibration: true,
+    });
+    channelInitialized = true;
+  } catch (err) {
+    addLog('warn', `Nie udało się utworzyć kanału powiadomień Android: ${err?.message || err}`);
+  }
+}
+
+function mapCapacitorPerm(display) {
+  if (display === 'granted') return 'granted';
+  if (display === 'denied') return 'denied';
+  return 'default';
+}
+
+function nextNotificationId() {
+  return Math.floor(Date.now() % 2147483000) + Math.floor(Math.random() * 100);
+}
 
 // Domyślny publiczny klucz VAPID (fallback jeśli serwer nie jest dostępny)
 export const DEFAULT_VAPID_PUBLIC_KEY = 
@@ -48,6 +92,16 @@ export function urlBase64ToUint8Array(base64String) {
 export async function getNotificationPermission() {
   if (typeof window === 'undefined') return 'unsupported';
 
+  if (isNativeApp()) {
+    try {
+      const status = await LocalNotifications.checkPermissions();
+      return mapCapacitorPerm(status?.display);
+    } catch (err) {
+      addLog('warn', `Błąd sprawdzania uprawnień Android: ${err?.message || err}`);
+      return 'unsupported';
+    }
+  }
+
   if (typeof Notification !== 'undefined' && 'permission' in Notification) {
     if (Notification.permission === 'granted' || Notification.permission === 'denied') {
       return Notification.permission;
@@ -74,7 +128,24 @@ export async function getNotificationPermission() {
  * Bezpiecznie prosi o uprawnienia systemowe do powiadomień
  */
 export async function requestNotificationPermission() {
-  if (typeof window === 'undefined' || !('Notification' in window)) {
+  if (typeof window === 'undefined') {
+    return 'unsupported';
+  }
+
+  if (isNativeApp()) {
+    try {
+      addLog('info', 'Wywołanie systemowego okna uprawnień powiadomień Android...');
+      const status = await LocalNotifications.requestPermissions();
+      const mapped = mapCapacitorPerm(status?.display);
+      addLog('info', `Wynik uprawnień Android: ${mapped}`);
+      return mapped;
+    } catch (err) {
+      addLog('error', `Błąd żądania uprawnień Android: ${err?.message || err}`);
+      return 'denied';
+    }
+  }
+
+  if (!('Notification' in window)) {
     return 'unsupported';
   }
 
@@ -110,6 +181,9 @@ export async function requestNotificationPermission() {
  * Rejestruje lub zwraca aktywną rejestrację Service Workera
  */
 export async function getOrRegisterServiceWorker() {
+  if (typeof window !== 'undefined' && window.Capacitor?.isNativePlatform?.()) {
+    throw new Error('Natywna aplikacja Android nie używa Web Service Workera.');
+  }
   if (typeof window === 'undefined' || !('serviceWorker' in navigator)) {
     throw new Error('Twoja przeglądarka nie obsługuje Service Workerów.');
   }
@@ -138,23 +212,37 @@ export async function getOrRegisterServiceWorker() {
  */
 export async function checkPushSubscription() {
   try {
+    if (isNativeApp()) {
+      const perm = await getNotificationPermission();
+      const manuallyDisabled =
+        typeof localStorage !== 'undefined' &&
+        localStorage.getItem(NATIVE_NOTIF_ENABLED_KEY) === 'false';
+      return {
+        supported: true,
+        mode: 'native',
+        subscribed: perm === 'granted' && !manuallyDisabled,
+        subscription: null,
+      };
+    }
+
     if (typeof window === 'undefined' || !('serviceWorker' in navigator)) {
-      return { supported: false, subscribed: false, subscription: null };
+      return { supported: false, mode: 'web', subscribed: false, subscription: null };
     }
     const reg = await getOrRegisterServiceWorker().catch(() => null);
     if (!reg || !reg.pushManager) {
-      return { supported: false, subscribed: false, subscription: null };
+      return { supported: false, mode: 'web', subscribed: false, subscription: null };
     }
 
     const sub = await reg.pushManager.getSubscription();
     return {
       supported: true,
+      mode: 'web',
       subscribed: !!sub,
       subscription: sub,
     };
   } catch (e) {
     addLog('warn', `Błąd sprawdzania subskrypcji push: ${e.message}`);
-    return { supported: false, subscribed: false, subscription: null };
+    return { supported: false, mode: isNativeApp() ? 'native' : 'web', subscribed: false, subscription: null };
   }
 }
 
@@ -162,6 +250,36 @@ export async function checkPushSubscription() {
  * Zapisuje subskrypcję w przeglądarce i wysyła token do backendu na cosmere
  */
 export async function subscribeToPushNotifications(supabaseOrApi, user, familyId) {
+  if (isNativeApp()) {
+    addLog('info', 'Aktywacja natywnych powiadomień Android...');
+    let permission = await getNotificationPermission();
+    if (permission !== 'granted') {
+      permission = await requestNotificationPermission();
+    }
+    if (permission !== 'granted') {
+      throw new Error(
+        permission === 'denied'
+          ? 'Powiadomienia są zablokowane w ustawieniach Androida. Włącz je w Ustawienia → Aplikacje → Rodzinny Planer → Powiadomienia.'
+          : 'Wymagana jest zgoda na powiadomienia w oknie systemowym.'
+      );
+    }
+
+    await ensureAndroidNotificationChannel();
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(NATIVE_NOTIF_ENABLED_KEY, 'true');
+    }
+
+    await initFcmPushIfConfigured(supabaseOrApi || apiClient);
+
+    await sendSystemNotification('Rodzinny Planer 🔔', {
+      body: 'Natywne powiadomienia na Androidzie zostały włączone!',
+      tab: 'settings',
+    });
+
+    addLog('success', 'Natywne powiadomienia Android zostały aktywowane!');
+    return { native: true };
+  }
+
   if (typeof window === 'undefined' || !('Notification' in window)) {
     throw new Error('Notification API nie jest dostępne w tej przeglądarce.');
   }
@@ -248,6 +366,14 @@ export async function subscribeToPushNotifications(supabaseOrApi, user, familyId
  */
 export async function unsubscribeFromPushNotifications(supabaseOrApi) {
   try {
+    if (isNativeApp()) {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(NATIVE_NOTIF_ENABLED_KEY, 'false');
+      }
+      addLog('info', 'Wyłączono natywne powiadomienia na tym urządzeniu Android.');
+      return true;
+    }
+
     const reg = await getOrRegisterServiceWorker().catch(() => null);
     if (reg && reg.pushManager) {
       const sub = await reg.pushManager.getSubscription();
@@ -298,36 +424,209 @@ export async function recordFamilyNotification(
  * z obsługą przekierowania po kliknięciu
  */
 export async function sendSystemNotification(title, options = {}) {
-  if (typeof window === 'undefined' || !('Notification' in window)) return false;
-  if (Notification.permission !== 'granted') return false;
-
   const targetTab = options.tab || 'today';
   const targetUrl = options.url || `/?tab=${targetTab}`;
 
-  try {
-    const reg = await getOrRegisterServiceWorker().catch(() => null);
-    if (reg && reg.showNotification) {
-      await reg.showNotification(title, {
-        body: options.body || '',
-        icon: options.icon || '/favicon.svg',
-        badge: options.badge || '/badge-72.png',
-        tag: options.tag || `local_${Date.now()}`,
-        renotify: true,
-        vibrate: [200, 100, 200],
-        data: {
-          url: targetUrl,
-          tab: targetTab,
-          dateOfArrival: Date.now(),
-        },
-        actions: [
-          { action: 'open', title: 'Otwórz' },
-          { action: 'dismiss', title: 'Zamknij' },
+  if (isNativeApp()) {
+    try {
+      const perm = await getNotificationPermission();
+      const manuallyDisabled =
+        typeof localStorage !== 'undefined' &&
+        localStorage.getItem(NATIVE_NOTIF_ENABLED_KEY) === 'false';
+      if (perm !== 'granted' || manuallyDisabled) return false;
+
+      await ensureAndroidNotificationChannel();
+      await LocalNotifications.schedule({
+        notifications: [
+          {
+            id: nextNotificationId(),
+            title: title || 'Rodzinny Planer',
+            body: options.body || '',
+            channelId: ANDROID_CHANNEL_ID,
+            smallIcon: 'ic_launcher',
+            extra: {
+              tab: targetTab,
+              url: targetUrl,
+              ...(options.data || {}),
+            },
+          },
         ],
       });
       return true;
+    } catch (err) {
+      addLog('warn', `Błąd wyświetlania natywnego powiadomienia Android: ${err?.message || err}`);
+      return false;
     }
+  }
+
+  if (typeof window === 'undefined' || !('Notification' in window)) return false;
+  if (Notification.permission !== 'granted') return false;
+
+  try {
+    const reg = await getOrRegisterServiceWorker().catch(() => null);
+    const finalOptions = {
+      body: options.body || '',
+      icon: options.icon || '/favicon.svg',
+      badge: options.badge || '/badge-72.png',
+      tag: options.tag || `local_${Date.now()}`,
+      renotify: true,
+      vibrate: [200, 100, 200],
+      data: {
+        url: targetUrl,
+        tab: targetTab,
+        dateOfArrival: Date.now(),
+        ...(options.data || {}),
+      },
+      actions: [
+        { action: 'open', title: 'Otwórz' },
+        { action: 'dismiss', title: 'Zamknij' },
+      ],
+    };
+
+    if (reg && reg.showNotification) {
+      await reg.showNotification(title, finalOptions);
+      return true;
+    }
+    new Notification(title, finalOptions);
+    return true;
   } catch (err) {
     console.warn('Błąd wyświetlania lokalnego powiadomienia:', err);
   }
   return false;
+}
+
+/**
+ * Rejestruje nasłuchiwanie kliknięcia w natywne powiadomienie Android (przekierowanie do zakładki)
+ */
+export function initNotificationListeners(onNavigateTab) {
+  if (!isNativeApp()) return () => {};
+  let listenerHandle = null;
+  LocalNotifications.addListener('localNotificationActionPerformed', (event) => {
+    const tab = event?.notification?.extra?.tab;
+    if (tab && typeof onNavigateTab === 'function') {
+      onNavigateTab(tab);
+    }
+  })
+    .then((handle) => {
+      listenerHandle = handle;
+    })
+    .catch(() => {});
+
+  return () => {
+    if (listenerHandle && typeof listenerHandle.remove === 'function') {
+      listenerHandle.remove().catch(() => {});
+    }
+  };
+}
+
+/**
+ * Planuje natywne przypomnienia w AlarmManager Androida,
+ * dzięki czemu powiadomienia przychodzą także po ubiciu aplikacji.
+ * @param {Array<{ title: string, body: string, at: number, tab?: string }>} reminders
+ */
+export async function scheduleNativeReminders(reminders = []) {
+  if (!isNativeApp()) return;
+
+  try {
+    const perm = await getNotificationPermission();
+    const manuallyDisabled =
+      typeof localStorage !== 'undefined' &&
+      localStorage.getItem(NATIVE_NOTIF_ENABLED_KEY) === 'false';
+    if (perm !== 'granted' || manuallyDisabled) return;
+
+    await ensureAndroidNotificationChannel();
+
+    // Anuluj poprzednio zaplanowane przypomnienia, aby uniknąć duplikatów
+    let prevIds = [];
+    try {
+      const raw = localStorage.getItem(NATIVE_SCHEDULED_IDS_KEY);
+      prevIds = raw ? JSON.parse(raw) : [];
+    } catch {
+      prevIds = [];
+    }
+    if (Array.isArray(prevIds) && prevIds.length > 0) {
+      await LocalNotifications.cancel({
+        notifications: prevIds.map((id) => ({ id })),
+      }).catch(() => {});
+    }
+
+    const now = Date.now();
+    const upcoming = reminders
+      .filter((r) => r.at > now + 5000)
+      .sort((a, b) => a.at - b.at)
+      .slice(0, 50);
+
+    if (upcoming.length === 0) {
+      localStorage.setItem(NATIVE_SCHEDULED_IDS_KEY, '[]');
+      return;
+    }
+
+    const notifications = upcoming.map((r, index) => {
+      const id = 100000 + index;
+      const tab = r.tab || 'today';
+      return {
+        id,
+        title: r.title,
+        body: r.body,
+        channelId: ANDROID_CHANNEL_ID,
+        smallIcon: 'ic_launcher',
+        schedule: { at: new Date(r.at), allowWhileIdle: true },
+        extra: { tab, url: `/?tab=${tab}` },
+      };
+    });
+
+    await LocalNotifications.schedule({ notifications });
+    localStorage.setItem(
+      NATIVE_SCHEDULED_IDS_KEY,
+      JSON.stringify(notifications.map((n) => n.id))
+    );
+  } catch (err) {
+    addLog('warn', `Błąd planowania przypomnień w tle (Android): ${err?.message || err}`);
+  }
+}
+
+/**
+ * Bezpieczna rejestracja FCM (Firebase Cloud Messaging) dla zdalnych powiadomień przy ubitej aplikacji.
+ * Działa automatycznie po dodaniu android/app/google-services.json; bez niego nie powoduje błędu aplikacji.
+ */
+export async function initFcmPushIfConfigured(client = apiClient) {
+  if (!isNativeApp() || fcmInitialized) return;
+  fcmInitialized = true;
+
+  try {
+    const perm = await PushNotifications.checkPermissions();
+    if (perm?.receive !== 'granted') {
+      const req = await PushNotifications.requestPermissions();
+      if (req?.receive !== 'granted') return;
+    }
+
+    await PushNotifications.addListener('registration', async (token) => {
+      try {
+        if (token?.value && client?.push?.subscribe) {
+          await client.push.subscribe({
+            endpoint: `fcm://${token.value}`,
+            keys: { p256dh: 'fcm', auth: 'fcm' },
+          });
+          addLog('success', 'Zarejestrowano token FCM na serwerze cosmere.');
+        }
+      } catch (err) {
+        addLog('warn', `Błąd zapisu tokenu FCM: ${err?.message || err}`);
+      }
+    });
+
+    await PushNotifications.addListener('registrationError', (err) => {
+      addLog('info', `FCM nieaktywne (brak google-services.json lub usług Google): ${err?.error || ''}`);
+    });
+
+    await PushNotifications.addListener('pushNotificationReceived', async (notif) => {
+      await sendSystemNotification(notif.title || 'Rodzinny Planer 🔔', {
+        body: notif.body || '',
+        tab: notif.data?.tab || 'today',
+      });
+    });
+
+    await PushNotifications.register();
+  } catch (err) {
+    addLog('info', `FCM pominięte: ${err?.message || err}`);
+  }
 }
