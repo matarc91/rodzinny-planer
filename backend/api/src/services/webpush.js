@@ -4,6 +4,10 @@ import { isFcmInitialized, sendFcmNotification, sendFcmMulticast } from './fcm.j
 
 let initialized = false;
 
+export function isWebPushInitialized() {
+  return initialized;
+}
+
 export function initWebPush() {
   const pub = process.env.VAPID_PUBLIC_KEY;
   const priv = process.env.VAPID_PRIVATE_KEY;
@@ -45,7 +49,7 @@ export async function sendPushNotification(subscription, payload) {
     const notification = JSON.stringify({
       title: payload.title || 'Rodzinny Planer 🔔',
       body: payload.body || '',
-      icon: payload.icon || '/favicon.svg',
+      icon: payload.icon || '/icon-192.png',
       badge: payload.badge || '/badge-72.png',
       tag: payload.tag || `rp_${Date.now()}`,
       data: { url: payload.url || '/' },
@@ -54,7 +58,10 @@ export async function sendPushNotification(subscription, payload) {
     await webpush.sendNotification(subscription, notification, { TTL: 60 * 60 * 24 });
     return true;
   } catch (err) {
-    console.error('[PUSH] Błąd pojedynczego Web Push:', err.message);
+    if ((err?.statusCode === 410 || err?.statusCode === 404) && subscription?.endpoint) {
+      await query('DELETE FROM push_subscriptions WHERE endpoint = $1', [subscription.endpoint]).catch(() => {});
+    }
+    console.error('[PUSH] Błąd pojedynczego Web Push:', err?.statusCode || '', err.message);
     return false;
   }
 }
@@ -90,7 +97,7 @@ export async function sendPushToFamily(familyId, excludeUserId, payload) {
       const notification = JSON.stringify({
         title: payload.title || 'Rodzinny Planer 🔔',
         body: payload.body || '',
-        icon: '/favicon.svg',
+        icon: '/icon-192.png',
         badge: '/badge-72.png',
         tag: payload.tag || `rp_${Date.now()}`,
         data: { url: payload.url || '/' },
@@ -112,8 +119,16 @@ export async function sendPushToFamily(familyId, excludeUserId, payload) {
       webPushRows.forEach((sub, i) => {
         if (results[i].status === 'fulfilled') {
           webSent++;
-        } else if (results[i].reason?.statusCode === 410 || results[i].reason?.statusCode === 404) {
-          staleEndpoints.push(sub.endpoint);
+        } else {
+          const reason = results[i].reason;
+          if (reason?.statusCode === 410 || reason?.statusCode === 404) {
+            staleEndpoints.push(sub.endpoint);
+          } else {
+            console.error(
+              `[PUSH] Błąd Web Push (${reason?.statusCode || 'unknown'}) dla ${sub.endpoint.slice(0, 50)}...:`,
+              reason?.body || reason?.message || reason
+            );
+          }
         }
       });
     }

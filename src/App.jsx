@@ -33,6 +33,7 @@ import {
   sendSystemNotification,
   scheduleNativeReminders,
   initFcmPushIfConfigured,
+  syncWebPushSubscription,
 } from './utils/pushService.js';
 import { addNotificationHistoryItem, getUnreadCount } from './utils/notificationHistory.js';
 import { NotificationCenterModal } from './components/ui/NotificationCenterModal.jsx';
@@ -127,6 +128,12 @@ export default function App() {
     isNotificationCenterOpen,
     tab,
   };
+
+  useEffect(() => {
+    if (!isNativeApp() && session && family?.id) {
+      syncWebPushSubscription(supabaseClient, family.id);
+    }
+  }, [session, family?.id, supabaseClient]);
 
   useEffect(() => {
     if (!isNativeApp()) return;
@@ -344,7 +351,7 @@ export default function App() {
   // - Zapisuje zdarzenie w Centrum Powiadomień (historia offline)
   // - W interfejsie użytkownika wyświetla Toast (z opcją przejścia do odpowiedniego menu)
   // - Wyświetla lokalne powiadomienie systemowe (z przekierowaniem do odpowiedniego menu po kliknięciu)
-  const deliverNotification = useCallback((title, body, toastMsg, targetTab = null) => {
+  const deliverNotification = useCallback((title, body, toastMsg, targetTab = null, tag = null) => {
     // 1. Zapis do Centrum Powiadomień
     addNotificationHistoryItem({ title, body, tab: targetTab });
 
@@ -356,6 +363,7 @@ export default function App() {
       body,
       tab: targetTab,
       url: `/?tab=${targetTab || 'today'}`,
+      ...(tag ? { tag } : {}),
     });
   }, []);
 
@@ -406,7 +414,7 @@ export default function App() {
                       : `Przypomnienie (${labelText}): "${ev.title}"${ev.time ? ' o ' + ev.time : ''} 🔔`;
 
                   addLog('info', `Wyzwalanie przypomnienia o wydarzeniu: ${body}`);
-                  deliverNotification('Nadchodzące wydarzenie 🔔', body, `🔔 ${body}`, 'calendar');
+                  deliverNotification('Nadchodzące wydarzenie 🔔', body, `🔔 ${body}`, 'calendar', key);
                 }
               }
             });
@@ -447,7 +455,7 @@ export default function App() {
                     : `Przypomnienie o zadaniu (${labelText}): "${t.title}" 📝`;
 
                 addLog('info', `Wyzwalanie przypomnienia o zadaniu: ${body}`);
-                deliverNotification('Przypomnienie o zadaniu 📝', body, `📝 ${body}`, 'tasks');
+                deliverNotification('Przypomnienie o zadaniu 📝', body, `📝 ${body}`, 'tasks', key);
               }
             });
           });

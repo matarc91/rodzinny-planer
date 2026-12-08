@@ -96,6 +96,12 @@ export async function initSchema() {
       CREATE INDEX IF NOT EXISTS idx_profiles_user ON profiles(user_id);
       CREATE INDEX IF NOT EXISTS idx_push_family ON push_subscriptions(family_id);
       CREATE INDEX IF NOT EXISTS idx_push_user ON push_subscriptions(user_id);
+
+      CREATE TABLE IF NOT EXISTS sent_reminders (
+        reminder_key TEXT PRIMARY KEY,
+        sent_at TIMESTAMPTZ DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_sent_reminders_sent_at ON sent_reminders(sent_at);
     `);
     console.log('[DB] Schemat bazy danych zweryfikowany i gotowy.');
   } catch (err) {

@@ -1,41 +1,6 @@
 // Service Worker dla powiadomień Push i PWA w Rodzinnym Planerze
 
-const NOTIF_CACHE_NAME = 'rp-shown-notifs-v1';
-const STATIC_CACHE_NAME = 'rp-static-v3.3.0';
-
-// Funkcja sprawdzająca czy dane powiadomienie było już wyświetlone (zapobiega powtórzeniom co 1 min)
-async function isDuplicateNotification(tag) {
-  if (!tag) return false;
-  try {
-    const cache = await caches.open(NOTIF_CACHE_NAME);
-    const cachedResponse = await cache.match(`/notif-tag/${encodeURIComponent(tag)}`);
-    if (cachedResponse) {
-      const info = await cachedResponse.json();
-      if (Date.now() - (info.timestamp || 0) < 12 * 60 * 60 * 1000) {
-        return true;
-      }
-    }
-  } catch (e) {
-    console.warn('[SW] Błąd sprawdzania cache powiadomień:', e);
-  }
-  return false;
-}
-
-// Funkcja zapisująca tag wyświetlonego powiadomienia w cache
-async function recordShownNotification(tag) {
-  if (!tag) return;
-  try {
-    const cache = await caches.open(NOTIF_CACHE_NAME);
-    await cache.put(
-      `/notif-tag/${encodeURIComponent(tag)}`,
-      new Response(JSON.stringify({ timestamp: Date.now() }), {
-        headers: { 'Content-Type': 'application/json' },
-      })
-    );
-  } catch (e) {
-    console.warn('[SW] Błąd zapisu do cache powiadomień:', e);
-  }
-}
+const STATIC_CACHE_NAME = 'rp-static-v3.5.1';
 
 // Pliki podstawowe do pamięci podręcznej offline
 const PRECACHE_ASSETS = [
@@ -61,7 +26,7 @@ self.addEventListener('activate', (event) => {
     caches.keys().then((keys) => {
       return Promise.all(
         keys.map((key) => {
-          if (key !== STATIC_CACHE_NAME && key !== NOTIF_CACHE_NAME) {
+          if (key !== STATIC_CACHE_NAME) {
             console.log('[SW] Usuwanie starej pamięci podręcznej:', key);
             return caches.delete(key);
           }
@@ -112,23 +77,16 @@ self.addEventListener('fetch', (event) => {
 });
 
 // Obsługa przychodzących powiadomień Web Push z serwera / chmury
+// UWAGA (iOS Safari / WebKit): Każdy event 'push' MUSI wywołać self.registration.showNotification(),
+// w przeciwnym razie po 3 "cichych" pushach iOS automatycznie unieważnia subskrypcję PWA!
 self.addEventListener('push', (event) => {
   event.waitUntil(
     (async () => {
-      // 1. Sprawdzamy czy którekolwiek okno aplikacji jest aktualnie otwarte i na pierwszym planie (focused)
-      const windowClients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-      const isAppFocused = windowClients.some((client) => client.focused);
-
-      // Jeśli aplikacja jest otwarta na ekranie, interfejs wyświetla Toast
-      if (isAppFocused) {
-        return;
-      }
-
       let data = {
         title: 'Rodzinny Planer 🔔',
         body: 'Masz nowe powiadomienie od rodziny!',
-        icon: '/favicon.svg',
-        badge: '/favicon.svg',
+        icon: '/icon-192.png',
+        badge: '/badge-72.png',
         url: '/',
         tag: 'rodzinny-planer-notif',
       };
@@ -147,35 +105,14 @@ self.addEventListener('push', (event) => {
         }
       }
 
-      const notificationTag = data.tag || 'rodzinny-planer-notif';
-
-      // 2. SPRAWDZENIE BLOKADY 1: Czy powiadomienie o tym tagu nadal wisi nieodczytane na pasku powiadomień?
-      if (notificationTag && notificationTag !== 'rodzinny-planer-notif') {
-        const activeList = await self.registration.getNotifications({ tag: notificationTag });
-        if (activeList && activeList.length > 0) {
-          // Powiadomienie jest już widoczne na ekranie użytkownika - nie wybudzamy urządzenia ponownie!
-          return;
-        }
-
-        // 3. SPRAWDZENIE BLOKADY 2: Czy to powiadomienie było już wyświetlone w ciągu ostatnich 12 godzin?
-        const isDuplicate = await isDuplicateNotification(notificationTag);
-        if (isDuplicate) {
-          // Powiadomienie zostało już wcześniej wyemitowane - nie powtarzamy!
-          return;
-        }
-      }
-
-      // 4. Zapisujemy w pamięci podręcznej Service Workera jako wyświetlone
-      if (notificationTag && notificationTag !== 'rodzinny-planer-notif') {
-        await recordShownNotification(notificationTag);
-      }
+      const notificationTag = data.tag || `rp_${Date.now()}`;
 
       const options = {
         body: data.body,
-        icon: data.icon || '/favicon.svg',
+        icon: data.icon && !data.icon.endsWith('.svg') ? data.icon : '/icon-192.png',
         badge: data.badge || '/badge-72.png',
         tag: notificationTag,
-        renotify: false, // Blokuje ponowne dzwonienie/wibracje dla tego samego zdarzenia
+        renotify: true,
         requireInteraction: false,
         vibrate: [200, 100, 200],
         data: {

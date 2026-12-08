@@ -160,24 +160,46 @@ export function SettingsView({
     setNotifErrorDetails(null);
     try {
       addLog('info', 'Wysyłanie testowego powiadomienia...');
-      const shown = await sendSystemNotification('Rodzinny Planer 🔔', {
-        body: 'Testowe powiadomienie działa prawidłowo!',
-        tab: 'settings',
-      });
+      let serverSent = false;
 
-      if (shown) {
-        showToast('Wysłano testowe powiadomienie!');
-      } else if (!nativeAndroid && supabase?.push?.send) {
-        await supabase.push.send({
-          testOnly: true,
-          title: 'Rodzinny Planer 🔔',
-          body: 'Testowe powiadomienie z serwera działa prawidłowo!',
-          url: '/?tab=settings',
+      if (!nativeAndroid && supabase?.push?.send) {
+        try {
+          const res = await supabase.push.send({
+            testOnly: true,
+            title: 'Rodzinny Planer 🔔',
+            body: 'Testowe powiadomienie Web Push z serwera działa prawidłowo!',
+            url: '/?tab=settings',
+          });
+          if (res?.sentCount > 0) {
+            serverSent = true;
+            showToast('Wysłano testowe powiadomienie Web Push z serwera!');
+            addLog('success', `Serwer wysłał testowe powiadomienie Web Push (sentCount=${res.sentCount}).`);
+          } else {
+            addLog('warn', 'Serwer nie wysłał Web Push (sentCount=0) – sprawdź subskrypcję lub ponów rejestrację.');
+          }
+        } catch (pushErr) {
+          addLog('warn', `Błąd testowego Web Push z serwera: ${pushErr.message}`);
+        }
+      }
+
+      if (!serverSent) {
+        const shown = await sendSystemNotification('Rodzinny Planer 🔔', {
+          body: nativeAndroid
+            ? 'Testowe powiadomienie działa prawidłowo!'
+            : 'Test lokalny działa, ale Web Push z serwera nie dotarł (sprawdź subskrypcję).',
+          tab: 'settings',
         });
-        showToast('Wysłano powiadomienie testowe z serwera!');
-      } else {
-        setNotifErrorDetails('Najpierw włącz powiadomienia, aby przetestować ich wyświetlanie.');
-        showToast('Powiadomienia nie są jeszcze włączone.');
+
+        if (shown) {
+          showToast(
+            nativeAndroid
+              ? 'Wysłano testowe powiadomienie!'
+              : 'Wyświetlono test lokalny (Web Push z serwera nie został wysłany).'
+          );
+        } else {
+          setNotifErrorDetails('Najpierw włącz powiadomienia, aby przetestować ich wyświetlanie.');
+          showToast('Powiadomienia nie są jeszcze włączone.');
+        }
       }
     } catch (e) {
       addLog('error', `Błąd testu powiadomień: ${e.message}`);

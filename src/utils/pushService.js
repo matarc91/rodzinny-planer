@@ -13,6 +13,7 @@ import {
   initNotificationListeners,
   scheduleNativeReminders,
   initFcmPushIfConfigured,
+  syncWebPushSubscription,
 } from '../pushManager.js';
 
 export function getInitialSentReminders() {
@@ -39,4 +40,5 @@ export {
   initNotificationListeners,
   scheduleNativeReminders,
   initFcmPushIfConfigured,
+  syncWebPushSubscription,
 };

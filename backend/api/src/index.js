@@ -7,6 +7,7 @@ import { WebSocketServer } from 'ws';
 import { query, pool, initSchema } from './db.js';
 import { initWebPush } from './services/webpush.js';
 import { initFcm } from './services/fcm.js';
+import { startReminderScheduler, stopReminderScheduler } from './services/reminderScheduler.js';
 import { handleConnection } from './services/websocket.js';
 import authRoutes from './routes/auth.js';
 import familiesRoutes from './routes/families.js';
@@ -100,11 +101,13 @@ server.listen(port, '0.0.0.0', () => {
   console.log(`[API] Serwer Planera Rodzinnego działa na porcie ${port}`);
   console.log(`[WS] Serwer WebSocket nasłuchuje na ścieżce /ws`);
   console.log(`[STATIC] Pliki statyczne serwowane z: ${publicDir}`);
+  startReminderScheduler();
 });
 
 // Graceful shutdown
 const shutdown = async () => {
   console.log('[API] Zamykanie serwera...');
+  stopReminderScheduler();
   wss.close();
   server.close(async () => {
     await pool.end();

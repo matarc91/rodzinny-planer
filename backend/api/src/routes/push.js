@@ -25,7 +25,7 @@ router.post('/subscribe', requireAuth, async (req, res) => {
     let familyId = bodyFamilyId || null;
     if (!familyId) {
       const profRes = await query(
-        'SELECT family_id FROM profiles WHERE user_id = $1 LIMIT 1',
+        'SELECT family_id FROM profiles WHERE (user_id = $1 OR id = $1) AND family_id IS NOT NULL LIMIT 1',
         [req.userId]
       );
       familyId = profRes.rows[0]?.family_id || null;
@@ -95,7 +95,7 @@ router.post('/send', requireAuth, async (req, res) => {
 
     // Sprawdź czy użytkownik należy do rodziny
     const memberCheck = await query(
-      'SELECT id FROM profiles WHERE family_id = $1 AND user_id = $2',
+      'SELECT id FROM profiles WHERE family_id = $1 AND (user_id = $2 OR id = $2)',
       [familyId, req.userId]
     );
     if (memberCheck.rows.length === 0) {

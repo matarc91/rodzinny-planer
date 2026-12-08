@@ -335,10 +335,11 @@ export async function subscribeToPushNotifications(supabaseOrApi, user, familyId
   // 5. Zapisanie tokenu subskrypcji w backendzie na serwerze cosmere
   try {
     const client = supabaseOrApi || apiClient;
-    await client.push.subscribe(sub);
+    await client.push.subscribe(sub, familyId);
     addLog('success', 'Token Web Push pomyślnie zarejestrowany na serwerze cosmere!');
   } catch (err) {
-    addLog('warn', `Błąd zapisu subskrypcji na serwerze: ${err.message}`);
+    addLog('error', `Błąd zapisu subskrypcji na serwerze: ${err.message}`);
+    throw new Error(`Nie udało się zapisać subskrypcji na serwerze: ${err.message}`, { cause: err });
   }
 
   // 6. Powiadomienie powitalne potwierdzające
@@ -346,7 +347,7 @@ export async function subscribeToPushNotifications(supabaseOrApi, user, familyId
     if (Notification.permission === 'granted' && reg.showNotification) {
       await reg.showNotification('Rodzinny Planer 🔔', {
         body: 'Powiadomienia w tle zostały pomyślnie aktywowane!',
-        icon: '/favicon.svg',
+        icon: '/icon-192.png',
         badge: '/badge-72.png',
         tag: 'rodzinny-planer-welcome',
         renotify: true,
@@ -466,7 +467,7 @@ export async function sendSystemNotification(title, options = {}) {
     const reg = await getOrRegisterServiceWorker().catch(() => null);
     const finalOptions = {
       body: options.body || '',
-      icon: options.icon || '/favicon.svg',
+      icon: options.icon || '/icon-192.png',
       badge: options.badge || '/badge-72.png',
       tag: options.tag || `local_${Date.now()}`,
       renotify: true,
@@ -582,6 +583,30 @@ export async function scheduleNativeReminders(reminders = []) {
     );
   } catch (err) {
     addLog('warn', `Błąd planowania przypomnień w tle (Android): ${err?.message || err}`);
+  }
+}
+
+/**
+ * Synchronizuje istniejącą subskrypcję Web Push (PWA) z backendem po starcie/logowaniu.
+ * Zapobiega sytuacji, gdy wylogowanie usunęło rekord z bazy, a przeglądarka nadal trzyma starą subskrypcję.
+ */
+export async function syncWebPushSubscription(client = apiClient, familyId = null) {
+  if (isNativeApp() || typeof window === 'undefined' || !('serviceWorker' in navigator)) return false;
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return false;
+
+  try {
+    const reg = await getOrRegisterServiceWorker().catch(() => null);
+    if (!reg || !reg.pushManager) return false;
+
+    const sub = await reg.pushManager.getSubscription();
+    if (!sub) return false;
+
+    await (client || apiClient).push.subscribe(sub, familyId);
+    addLog('info', 'Zsynchronizowano subskrypcję Web Push (PWA) z serwerem.');
+    return true;
+  } catch (err) {
+    addLog('warn', `Nie udało się zsynchronizować subskrypcji Web Push: ${err?.message || err}`);
+    return false;
   }
 }
 

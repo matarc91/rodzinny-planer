@@ -280,13 +280,14 @@ export class ApiClient {
         }
       },
 
-      subscribe: async (subscriptionData) => {
+      subscribe: async (subscriptionData, familyId = null) => {
         const subJson = subscriptionData.toJSON ? subscriptionData.toJSON() : subscriptionData;
         return this.request('/push/subscribe', {
           method: 'POST',
           body: JSON.stringify({
             endpoint: subJson.endpoint,
             keys: subJson.keys,
+            ...(familyId ? { familyId } : {}),
           }),
         });
       },
