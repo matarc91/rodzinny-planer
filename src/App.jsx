@@ -38,7 +38,12 @@ import {
 import { addNotificationHistoryItem, getUnreadCount } from './utils/notificationHistory.js';
 import { NotificationCenterModal } from './components/ui/NotificationCenterModal.jsx';
 
-import { AppLogo, Chip, PoweredByFooter, FloatingActionButton, MoreMenuSheet } from './components/ui/index.js';
+import { AppLogo, Chip, PoweredByFooter, FloatingActionButton, MoreMenuSheet, QuickAddSheet } from './components/ui/index.js';
+import {
+  syncAndroidWidget,
+  reconcileWidgetPendingToggles,
+  clearAndroidWidget,
+} from './utils/widgetBridge.js';
 import {
   migrateNoteToTipTapFormat,
   extractTextSummaryFromDoc,
@@ -93,6 +98,13 @@ export default function App() {
     return 'today';
   });
   const [isMoreMenuOpen, setIsMoreMenuOpen] = useState(false);
+  const [isQuickAddOpen, setIsQuickAddOpen] = useState(() => {
+    if (typeof window !== 'undefined' && window.location) {
+      const p = new URLSearchParams(window.location.search);
+      return p.get('action') === 'quick-add';
+    }
+    return false;
+  });
   const [selectedBudgetMonth, setSelectedBudgetMonth] = useState(() => todayStr().slice(0, 7));
   const [modal, setModal] = useState(() => {
     if (typeof window !== 'undefined' && window.location) {
@@ -121,6 +133,7 @@ export default function App() {
   const backStateRef = useRef({});
   backStateRef.current = {
     isMoreMenuOpen,
+    isQuickAddOpen,
     modalPayload,
     detailEvent,
     detailTask,
@@ -135,13 +148,75 @@ export default function App() {
     }
   }, [session, family?.id, supabaseClient]);
 
+  const handleDeepLinkUrl = useCallback((rawUrl) => {
+    if (!rawUrl || typeof rawUrl !== 'string') return;
+    try {
+      const parsed = new URL(rawUrl);
+      const validTabs = ['today', 'calendar', 'tasks', 'shopping', 'notes', 'wall', 'budget', 'settings'];
+
+      // Powrót z OAuth Google Calendar: pl.rodzinnyplaner.app://oauth/google?status=...
+      if (parsed.protocol === 'pl.rodzinnyplaner.app:' && parsed.host === 'oauth' && parsed.pathname === '/google') {
+        const status = parsed.searchParams.get('status');
+        setTab('settings');
+        window.dispatchEvent(new CustomEvent('rp-gcal-updated'));
+        if (status === 'connected') {
+          showToast('Połączono z Kalendarzem Google! 📅');
+        } else {
+          showToast('Nie udało się połączyć z Kalendarzem Google');
+        }
+        return;
+      }
+
+      // Deep linki z widżetu Android: pl.rodzinnyplaner.app://open?tab=...&action=...
+      const t = parsed.searchParams.get('tab');
+      const a = parsed.searchParams.get('action');
+      if (t && validTabs.includes(t)) {
+        setTab(t);
+      }
+      if (a === 'quick-add') {
+        setIsQuickAddOpen(true);
+      } else if (a === 'add-event') {
+        setAddEventDate(todayStr());
+        setModalPayload(null);
+        setModal('event');
+      } else if (a === 'add-task') {
+        setModalPayload(null);
+        setModal('task');
+      }
+    } catch (err) {
+      console.warn('[DeepLink] Nieprawidłowy URL:', rawUrl, err?.message);
+    }
+  }, []);
+
+  // Obsługa powrotu z Google OAuth na Web / PWA (?gcal=connected|error)
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.location?.search) return;
+    const params = new URLSearchParams(window.location.search);
+    const gcal = params.get('gcal');
+    if (!gcal) return;
+    setTab('settings');
+    window.dispatchEvent(new CustomEvent('rp-gcal-updated'));
+    if (gcal === 'connected') {
+      showToast('Połączono z Kalendarzem Google! 📅');
+    } else if (gcal === 'error') {
+      showToast('Nie udało się połączyć z Kalendarzem Google');
+    }
+    params.delete('gcal');
+    params.delete('reason');
+    const cleanQuery = params.toString();
+    const nextUrl = `${window.location.pathname}${cleanQuery ? `?${cleanQuery}` : ''}${window.location.hash || ''}`;
+    window.history.replaceState({}, '', nextUrl);
+  }, []);
+
   useEffect(() => {
     if (!isNativeApp()) return;
     let backHandle = null;
     let stateHandle = null;
+    let urlHandle = null;
 
     CapacitorApp.addListener('backButton', () => {
       const s = backStateRef.current;
+      if (s.isQuickAddOpen) return setIsQuickAddOpen(false);
       if (s.modalPayload) return setModalPayload(null);
       if (s.detailEvent) return setDetailEvent(null);
       if (s.detailTask) return setDetailTask(null);
@@ -160,9 +235,31 @@ export default function App() {
       if (isActive && supabaseClient?.activeFamilyId && supabaseClient?.syncPendingChanges) {
         supabaseClient.syncPendingChanges(supabaseClient.activeFamilyId);
       }
+      if (isActive && dataRef.current && family?.id) {
+        reconcileWidgetPendingToggles(dataRef.current, async (next) => {
+          const updated = { ...next, lastUpdatedAt: Date.now() };
+          setData(updated);
+          dataRef.current = updated;
+          await apiClient.state.put(family.id, updated).catch(() => {});
+        });
+      }
     })
       .then((h) => {
         stateHandle = h;
+      })
+      .catch(() => {});
+
+    CapacitorApp.addListener('appUrlOpen', (event) => {
+      if (event?.url) handleDeepLinkUrl(event.url);
+    })
+      .then((h) => {
+        urlHandle = h;
+      })
+      .catch(() => {});
+
+    CapacitorApp.getLaunchUrl()
+      .then((launch) => {
+        if (launch?.url) handleDeepLinkUrl(launch.url);
       })
       .catch(() => {});
 
@@ -173,8 +270,9 @@ export default function App() {
     return () => {
       backHandle?.remove?.().catch(() => {});
       stateHandle?.remove?.().catch(() => {});
+      urlHandle?.remove?.().catch(() => {});
     };
-  }, [session, family?.id]);
+  }, [session, family?.id, handleDeepLinkUrl, supabaseClient]);
   const [unreadNotifCount, setUnreadNotifCount] = useState(() => getUnreadCount());
   const [syncStatus, setSyncStatus] = useState(() => apiClient.syncStatus || 'synced');
 
@@ -782,6 +880,22 @@ export default function App() {
     [family]
   );
 
+  // Synchronizacja danych z natywnym widżetem Android (no-op na Web/PWA)
+  useEffect(() => {
+    if (!isNativeApp() || !data || !family?.id) return;
+    const timer = setTimeout(() => {
+      syncAndroidWidget(data, profile, family, apiClient);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [data, profile, family]);
+
+  // Scalenie ewentualnych odhaczeń zadań wykonanych w widżecie Android
+  useEffect(() => {
+    if (!isNativeApp() || !data || !family?.id) return;
+    reconcileWidgetPendingToggles(data, persist);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [family?.id, Boolean(data)]);
+
   // Routing / Render State
   if (loading)
     return (
@@ -1090,6 +1204,7 @@ export default function App() {
           .eq('id', profile.id);
       }
 
+      clearAndroidWidget();
       setFamily(null);
       setProfile((prev) => (prev ? { ...prev, family_id: null, person_id: null } : null));
       setData(null);
@@ -1398,7 +1513,10 @@ export default function App() {
   };
 
   const handleSignOut = async () => {
-    if (confirm('Czy na pewno chcesz się wylogować?')) await supabaseClient.auth.signOut();
+    if (confirm('Czy na pewno chcesz się wylogować?')) {
+      clearAndroidWidget();
+      await supabaseClient.auth.signOut();
+    }
   };
 
   const deleteFamily = async () => {
@@ -1710,6 +1828,15 @@ export default function App() {
         onSelectTab={setTab}
         settings={data?.settings}
         pendingShoppingCount={pendingShoppingCount}
+      />
+
+      {/* Arkusz szybkiego dodawania (m.in. z przycisku + na widżecie Android) */}
+      <QuickAddSheet
+        isOpen={isQuickAddOpen}
+        onClose={() => setIsQuickAddOpen(false)}
+        onAddEvent={() => openAddEvent(todayStr())}
+        onAddTask={() => openAddTask(todayStr())}
+        onAddShopping={() => setTab('shopping')}
       />
 
       {modal === 'event' && (

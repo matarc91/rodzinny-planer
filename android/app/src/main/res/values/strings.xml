@@ -4,4 +4,5 @@
     <string name="title_activity_main">Rodzinny Planer</string>
     <string name="package_name">pl.rodzinnyplaner.app</string>
     <string name="custom_url_scheme">pl.rodzinnyplaner.app</string>
+    <string name="widget_today_description">Dzisiejsze wydarzenia, zadania i lista zakupów</string>
 </resources>

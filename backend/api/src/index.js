@@ -13,6 +13,7 @@ import authRoutes from './routes/auth.js';
 import familiesRoutes from './routes/families.js';
 import stateRoutes from './routes/state.js';
 import pushRoutes from './routes/push.js';
+import googleCalendarRoutes from './routes/googleCalendar.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.resolve(__dirname, '../public');
@@ -61,6 +62,7 @@ app.use('/api/auth', authRoutes);
 app.use('/api/families', familiesRoutes);
 app.use('/api/families/:id/state', stateRoutes);
 app.use('/api/push', pushRoutes);
+app.use('/api/google-calendar', googleCalendarRoutes);
 
 // Serwowanie plików statycznych frontendu (React / Vite PWA w publicDir)
 app.use(express.static(publicDir));

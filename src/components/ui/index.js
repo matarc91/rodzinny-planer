@@ -11,3 +11,4 @@ export { AppLogo } from './AppLogo.jsx';
 export { PoweredByFooter } from './PoweredByFooter.jsx';
 export { FloatingActionButton } from './FloatingActionButton.jsx';
 export { MoreMenuSheet } from './MoreMenuSheet.jsx';
+export { QuickAddSheet } from './QuickAddSheet.jsx';

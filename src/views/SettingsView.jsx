@@ -19,11 +19,15 @@ import {
   Terminal,
   RefreshCw,
   UserX,
+  Calendar,
+  Unlink,
 } from 'lucide-react';
 import { Chip } from '../components/ui/Chip.jsx';
 import { AppLogsSection } from './AppLogsSection.jsx';
 import { addLog } from '../utils/logger.js';
 import { APP_VERSION } from '../utils/constants.js';
+import { apiClient } from '../api.js';
+import { openExternalUrl } from '../utils/widgetBridge.js';
 import {
   isNativeApp,
   getNotificationPermission,
@@ -58,7 +62,137 @@ export function SettingsView({
   const [notifLoading, setNotifLoading] = useState(false);
   const [pushSubscribed, setPushSubscribed] = useState(false);
   const [notifPermission, setNotifPermission] = useState('default');
+  const [gcalStatus, setGcalStatus] = useState(null);
+  const [gcalLoading, setGcalLoading] = useState(false);
+  const [gcalSyncing, setGcalSyncing] = useState(false);
+  const [gcalError, setGcalError] = useState(null);
   const nativeAndroid = isNativeApp();
+
+  const refreshGoogleCalendarStatus = useCallback(async () => {
+    try {
+      const status = await apiClient.googleCalendar.getStatus();
+      setGcalStatus(status);
+      setGcalError(null);
+    } catch (err) {
+      addLog('warn', `Błąd pobierania statusu Kalendarza Google: ${err?.message || err}`);
+      setGcalError(err?.message || 'Nie udało się pobrać statusu Kalendarza Google.');
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    apiClient.googleCalendar
+      .getStatus()
+      .then((status) => {
+        if (!active) return;
+        setGcalStatus(status);
+        setGcalError(null);
+      })
+      .catch((err) => {
+        if (!active) return;
+        addLog('warn', `Błąd pobierania statusu Kalendarza Google: ${err?.message || err}`);
+        setGcalError(err?.message || 'Nie udało się pobrać statusu Kalendarza Google.');
+      });
+    const handleGcalUpdated = () => refreshGoogleCalendarStatus();
+    window.addEventListener('rp-gcal-updated', handleGcalUpdated);
+    return () => {
+      active = false;
+      window.removeEventListener('rp-gcal-updated', handleGcalUpdated);
+    };
+  }, [refreshGoogleCalendarStatus]);
+
+  const handleConnectGoogleCalendar = async () => {
+    setGcalLoading(true);
+    setGcalError(null);
+    try {
+      const platform = nativeAndroid ? 'android' : 'web';
+      const res = await apiClient.googleCalendar.getAuthUrl(platform);
+      if (res?.url) {
+        await openExternalUrl(res.url);
+      } else {
+        throw new Error('Brak linku autoryzacji Google.');
+      }
+    } catch (err) {
+      setGcalError(err?.message || 'Nie udało się rozpocząć łączenia z Google.');
+      showToast?.('Błąd łączenia z Kalendarzem Google');
+    } finally {
+      setGcalLoading(false);
+    }
+  };
+
+  const handleToggleGoogleSync = async () => {
+    if (!gcalStatus?.connected) return;
+    setGcalLoading(true);
+    setGcalError(null);
+    const nextEnabled = !gcalStatus.syncEnabled;
+    try {
+      await apiClient.googleCalendar.toggle(nextEnabled);
+      setGcalStatus((prev) => (prev ? { ...prev, syncEnabled: nextEnabled } : prev));
+      showToast?.(
+        nextEnabled
+          ? 'Włączono synchronizację z Kalendarzem Google'
+          : 'Wstrzymano synchronizację z Kalendarzem Google'
+      );
+    } catch (err) {
+      setGcalError(err?.message || 'Nie udało się zmienić ustawienia synchronizacji.');
+    } finally {
+      setGcalLoading(false);
+    }
+  };
+
+  const handleSyncGoogleNow = async () => {
+    setGcalSyncing(true);
+    setGcalError(null);
+    try {
+      const res = await apiClient.googleCalendar.syncNow();
+      await refreshGoogleCalendarStatus();
+      if (res?.queued) {
+        showToast?.('Synchronizacja już trwa w tle...');
+      } else if (res?.stats) {
+        const s = res.stats;
+        showToast?.(`Zsynchronizowano: +${s.created}, ↻${s.updated}, -${s.deleted}`);
+      } else {
+        showToast?.('Synchronizacja zakończona');
+      }
+    } catch (err) {
+      setGcalError(err?.message || 'Nie udało się zsynchronizować Kalendarza Google.');
+      await refreshGoogleCalendarStatus();
+    } finally {
+      setGcalSyncing(false);
+    }
+  };
+
+  const handleDisconnectGoogleCalendar = async () => {
+    if (!confirm('Czy na pewno chcesz rozłączyć Kalendarz Google? Wpisy w Twoim kalendarzu Google nie zostaną usunięte.')) {
+      return;
+    }
+    setGcalLoading(true);
+    setGcalError(null);
+    try {
+      await apiClient.googleCalendar.disconnect();
+      await refreshGoogleCalendarStatus();
+      showToast?.('Rozłączono Kalendarz Google');
+    } catch (err) {
+      setGcalError(err?.message || 'Nie udało się rozłączyć Kalendarza Google.');
+    } finally {
+      setGcalLoading(false);
+    }
+  };
+
+  const formatLastSynced = (iso) => {
+    if (!iso) return 'Jeszcze nie synchronizowano';
+    try {
+      return new Date(iso).toLocaleString('pl-PL', {
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    } catch {
+      return iso;
+    }
+  };
 
   const refreshNotificationStatus = useCallback(async () => {
     try {
@@ -79,6 +213,9 @@ export function SettingsView({
       const next = prev === sectionId ? null : sectionId;
       if (next === 'notifications') {
         refreshNotificationStatus();
+      }
+      if (next === 'google_calendar') {
+        refreshGoogleCalendarStatus();
       }
       return next;
     });
@@ -651,6 +788,170 @@ export function SettingsView({
                 ? 'Tryb natywny Android: powiadomienia o przypomnieniach i zmianach rodziny wyświetlają się bezpośrednio jako alerty systemowe.'
                 : 'Tryb PWA: na iPhonie (Safari) dodaj aplikację do ekranu głównego („Udostępnij → Do ekranu początkowego”), aby otrzymywać powiadomienia Web Push w tle.'}
             </p>
+          </div>
+        )}
+      </div>
+
+      {/* SEKCJA 4B: Kalendarz Google (jednokierunkowa synchronizacja per użytkownik) */}
+      <div className="bg-[#1E1E22] border border-[#33333C] rounded-2xl overflow-hidden transition-all shadow-sm">
+        <button
+          type="button"
+          onClick={() => toggleSection('google_calendar')}
+          className="w-full p-4 flex items-center justify-between text-left hover:bg-stone-800/40 transition active:bg-stone-800/70"
+        >
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
+              <Calendar size={18} />
+            </div>
+            <div>
+              <div className="text-sm font-bold text-stone-100">Kalendarz Google</div>
+              <div className="text-xs text-stone-400">
+                {gcalStatus?.connected
+                  ? gcalStatus.status === 'expired'
+                    ? 'Połączenie wygasło — połącz ponownie'
+                    : gcalStatus.syncEnabled
+                    ? `Połączono${gcalStatus.googleEmail ? ` (${gcalStatus.googleEmail})` : ''}`
+                    : 'Połączono (synchronizacja wstrzymana)'
+                  : 'Jednokierunkowy eksport wydarzeń i zadań'}
+              </div>
+            </div>
+          </div>
+          <div className="text-stone-400 p-1">
+            {expandedSection === 'google_calendar' ? (
+              <ChevronDown size={18} className="text-amber-400" />
+            ) : (
+              <ChevronRight size={18} />
+            )}
+          </div>
+        </button>
+
+        {expandedSection === 'google_calendar' && (
+          <div className="p-4 pt-3 border-t border-[#33333C] space-y-3.5 bg-stone-900/40">
+            <p className="text-[11px] text-stone-400 leading-relaxed">
+              Synchronizacja wypycha w jedną stronę (<strong className="text-stone-200">Planer → Google</strong>) wszystkie wydarzenia i zadania rodziny do dedykowanego podkalendarza{' '}
+              <strong className="text-stone-200">„{gcalStatus?.calendarName || 'Rodzinny Planer'}”</strong>. Wpisy innych domowników mają prefiks z ich imieniem, a zadania oznaczane są jako <span className="font-mono">☐ / ☑</span>.
+            </p>
+
+            {gcalStatus && !gcalStatus.configured && (
+              <div className="bg-amber-950/40 border border-amber-800/50 p-3 rounded-xl text-xs text-amber-200 flex items-start gap-2">
+                <AlertCircle size={15} className="text-amber-400 shrink-0 mt-0.5" />
+                <span>
+                  Backend nie ma jeszcze skonfigurowanych kluczy <code className="font-mono text-amber-300">GOOGLE_CLIENT_ID</code> i <code className="font-mono text-amber-300">GOOGLE_CLIENT_SECRET</code> w pliku <code className="font-mono">.env</code>.
+                </span>
+              </div>
+            )}
+
+            {gcalStatus?.connected ? (
+              <>
+                <div className="bg-stone-900/90 p-3 rounded-xl border border-stone-800 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-semibold min-w-0">
+                      {gcalStatus.status === 'expired' ? (
+                        <>
+                          <AlertCircle size={16} className="text-red-400 shrink-0" />
+                          <span className="text-red-400">Dostęp wygasł</span>
+                        </>
+                      ) : gcalStatus.syncEnabled ? (
+                        <>
+                          <CheckCircle size={16} className="text-emerald-400 shrink-0" />
+                          <span className="text-emerald-400 truncate">
+                            {gcalStatus.googleEmail || 'Połączono z Google'}
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <AlertCircle size={16} className="text-amber-400 shrink-0" />
+                          <span className="text-amber-400 truncate">
+                            Synchronizacja wstrzymana
+                          </span>
+                        </>
+                      )}
+                    </div>
+
+                    {gcalStatus.status !== 'expired' && (
+                      <button
+                        type="button"
+                        onClick={handleToggleGoogleSync}
+                        disabled={gcalLoading}
+                        className="p-0.5 transition active:scale-90 shrink-0 disabled:opacity-50"
+                        title={gcalStatus.syncEnabled ? 'Wstrzymaj synchronizację' : 'Włącz synchronizację'}
+                      >
+                        {gcalStatus.syncEnabled ? (
+                          <ToggleRight size={30} className="text-amber-400" />
+                        ) : (
+                          <ToggleLeft size={30} className="text-stone-600" />
+                        )}
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="text-[11px] text-stone-400 flex items-center justify-between gap-2 pt-1 border-t border-stone-800/80">
+                    <span>Ostatnia synchronizacja:</span>
+                    <span className="font-mono text-stone-300">
+                      {formatLastSynced(gcalStatus.lastSyncedAt)}
+                    </span>
+                  </div>
+                </div>
+
+                {(gcalStatus.lastError || gcalError) && (
+                  <div className="bg-red-950/50 border border-red-900/60 p-3 rounded-xl text-xs text-red-300 flex items-start gap-2">
+                    <AlertCircle size={14} className="text-red-400 shrink-0 mt-0.5" />
+                    <span>{gcalError || gcalStatus.lastError}</span>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap gap-2">
+                  {gcalStatus.status === 'expired' ? (
+                    <button
+                      type="button"
+                      onClick={handleConnectGoogleCalendar}
+                      disabled={gcalLoading || !gcalStatus.configured}
+                      className="flex-1 py-2.5 px-4 bg-amber-500 text-stone-950 rounded-xl text-xs font-bold hover:bg-amber-400 transition flex items-center justify-center gap-1.5 disabled:opacity-50 active:scale-95"
+                    >
+                      <Calendar size={14} /> Połącz ponownie
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleSyncGoogleNow}
+                      disabled={gcalSyncing || gcalLoading || !gcalStatus.syncEnabled}
+                      className="flex-1 py-2.5 px-4 bg-amber-500 text-stone-950 rounded-xl text-xs font-bold hover:bg-amber-400 transition flex items-center justify-center gap-1.5 disabled:opacity-50 active:scale-95 min-w-[160px]"
+                    >
+                      <RefreshCw size={14} className={gcalSyncing ? 'animate-spin' : ''} />
+                      {gcalSyncing ? 'Synchronizuję...' : 'Synchronizuj teraz'}
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={handleDisconnectGoogleCalendar}
+                    disabled={gcalLoading}
+                    className="py-2.5 px-3.5 bg-stone-900 text-red-400 border border-red-900/40 rounded-xl text-xs font-semibold hover:bg-red-950/40 transition flex items-center justify-center gap-1.5 disabled:opacity-50 active:scale-95"
+                  >
+                    <Unlink size={14} /> Rozłącz
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                {gcalError && (
+                  <div className="bg-red-950/50 border border-red-900/60 p-3 rounded-xl text-xs text-red-300 flex items-start gap-2">
+                    <AlertCircle size={14} className="text-red-400 shrink-0 mt-0.5" />
+                    <span>{gcalError}</span>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleConnectGoogleCalendar}
+                  disabled={gcalLoading || gcalStatus?.configured === false}
+                  className="w-full py-2.5 px-4 bg-amber-500 text-stone-950 rounded-xl text-xs font-bold hover:bg-amber-400 transition flex items-center justify-center gap-2 disabled:opacity-50 active:scale-95 shadow-sm"
+                >
+                  <Calendar size={15} />
+                  {gcalLoading ? 'Otwieranie Google...' : 'Połącz z Kalendarzem Google'}
+                </button>
+              </>
+            )}
           </div>
         )}
       </div>

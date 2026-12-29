@@ -84,6 +84,7 @@ export class ApiClient {
     this.initAuthModule();
     this.initPushModule();
     this.initStateModule();
+    this.initGoogleCalendarModule();
   }
 
   setSyncStatus(status) {
@@ -305,6 +306,34 @@ export class ApiClient {
           body: JSON.stringify({ familyId, title, body, url, testOnly }),
         });
       },
+    };
+  }
+
+  // ==========================================
+  // MODUŁ GOOGLE CALENDAR (OAuth 2.0 per użytkownik)
+  // ==========================================
+  initGoogleCalendarModule() {
+    this.googleCalendar = {
+      getStatus: async () => this.request('/google-calendar/status'),
+
+      getAuthUrl: async (platform = 'web') =>
+        this.request(`/google-calendar/auth-url?platform=${encodeURIComponent(platform)}`),
+
+      toggle: async (enabled) =>
+        this.request('/google-calendar/toggle', {
+          method: 'POST',
+          body: JSON.stringify({ enabled: Boolean(enabled) }),
+        }),
+
+      syncNow: async () =>
+        this.request('/google-calendar/sync', {
+          method: 'POST',
+        }),
+
+      disconnect: async () =>
+        this.request('/google-calendar/disconnect', {
+          method: 'POST',
+        }),
     };
   }
 
