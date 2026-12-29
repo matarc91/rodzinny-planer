@@ -569,6 +569,11 @@ export function buildGoogleEventPayload(ev, userPersonId, peopleById) {
   return payload;
 }
 
+export function shouldSyncTaskForUser(task, userPersonId) {
+  if (!task || !userPersonId) return false;
+  return Array.isArray(task.personIds) && task.personIds.includes(userPersonId);
+}
+
 export function buildGoogleTaskPayload(task, userPersonId, peopleById, todayYmd = getZonedTodayYmd()) {
   if (!task?.id || !task?.dueDate || !task?.title || !String(task.title).trim()) {
     return null;
@@ -683,6 +688,7 @@ export async function syncUserGoogleCalendar(userId, familyDataOverride = null) 
     }
 
     for (const task of Array.isArray(familyData?.tasks) ? familyData.tasks : []) {
+      if (!shouldSyncTaskForUser(task, userPersonId)) continue;
       const payload = buildGoogleTaskPayload(task, userPersonId, peopleById, todayYmd);
       if (!payload) continue;
       const mapKey = `task:${task.id}`;

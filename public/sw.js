@@ -1,6 +1,6 @@
 // Service Worker dla powiadomień Push i PWA w Rodzinnym Planerze
 
-const STATIC_CACHE_NAME = 'rp-static-v3.5.1';
+const STATIC_CACHE_NAME = 'rp-static-v3.5.2';
 
 // Pliki podstawowe do pamięci podręcznej offline
 const PRECACHE_ASSETS = [
@@ -117,6 +117,7 @@ self.addEventListener('push', (event) => {
         vibrate: [200, 100, 200],
         data: {
           url: data.url || '/',
+          tag: notificationTag,
           dateOfArrival: Date.now(),
         },
         actions: [
@@ -138,7 +139,18 @@ self.addEventListener('notificationclick', (event) => {
     return;
   }
 
-  const targetUrl = event.notification.data?.url || '/';
+  const rawTargetUrl = event.notification.data?.url || '/';
+  const tag = event.notification.data?.tag || event.notification.tag || '';
+  let targetUrl = rawTargetUrl;
+  if (tag) {
+    try {
+      const parsed = new URL(rawTargetUrl, self.location.origin);
+      parsed.searchParams.set('notif_tag', tag);
+      targetUrl = parsed.pathname + parsed.search + parsed.hash;
+    } catch {
+      targetUrl = rawTargetUrl;
+    }
+  }
 
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (clientList) => {
@@ -149,7 +161,7 @@ self.addEventListener('notificationclick', (event) => {
             await client.focus();
           }
           // Poinformuj Reacta o konieczności przejścia do odpowiedniego menu
-          client.postMessage({ type: 'NAVIGATE', url: targetUrl });
+          client.postMessage({ type: 'NAVIGATE', url: rawTargetUrl, tag });
 
           // Jeśli klient wspiera navigate i nie znajduje się już dokładnie pod targetUrl
           if ('navigate' in client && client.url !== new URL(targetUrl, self.location.origin).href) {

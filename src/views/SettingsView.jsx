@@ -828,8 +828,8 @@ export function SettingsView({
         {expandedSection === 'google_calendar' && (
           <div className="p-4 pt-3 border-t border-[#33333C] space-y-3.5 bg-stone-900/40">
             <p className="text-[11px] text-stone-400 leading-relaxed">
-              Synchronizacja wypycha w jedną stronę (<strong className="text-stone-200">Planer → Google</strong>) wszystkie wydarzenia i zadania rodziny do dedykowanego podkalendarza{' '}
-              <strong className="text-stone-200">„{gcalStatus?.calendarName || 'Rodzinny Planer'}”</strong>. Wpisy innych domowników mają prefiks z ich imieniem, a zadania oznaczane są jako <span className="font-mono">☐ / ☑</span>.
+              Synchronizacja wypycha w jedną stronę (<strong className="text-stone-200">Planer → Google</strong>) wszystkie wydarzenia rodziny (cudze z prefiksem imienia) oraz Twoje zadania (<span className="font-mono">☐ / ☑</span>) do dedykowanego podkalendarza{' '}
+              <strong className="text-stone-200">„{gcalStatus?.calendarName || 'Rodzinny Planer'}”</strong>. Zadania przypisane wyłącznie do innych domowników są pomijane.
             </p>
 
             {gcalStatus && !gcalStatus.configured && (

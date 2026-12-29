@@ -322,12 +322,64 @@ export default function App() {
     return () => subscription.unsubscribe();
   }, [supabaseClient]);
 
+  const dataRef = useRef(null);
+  const profileRef = useRef(profile);
+  const sentRemindersRef = useRef(getInitialSentReminders());
+  const appMountedAtRef = useRef(Date.now());
+  const suppressNotifUntilRef = useRef(0);
+
+  const markReminderSent = useCallback((key) => {
+    if (!key) return;
+    sentRemindersRef.current.add(key);
+    try {
+      localStorage.setItem('rp_sent_reminders', JSON.stringify(Array.from(sentRemindersRef.current)));
+    } catch {
+      // Ignorujemy błędy localStorage
+    }
+  }, []);
+
+  const noteNotificationOpened = useCallback(
+    (tag = null) => {
+      if (tag) {
+        markReminderSent(tag);
+      }
+      suppressNotifUntilRef.current = Date.now() + 6000;
+    },
+    [markReminderSent]
+  );
+
+  // Obsługa ?notif_tag=... przy otwarciu aplikacji z kliknięcia powiadomienia PWA
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.location?.search) return;
+    const params = new URLSearchParams(window.location.search);
+    const notifTag = params.get('notif_tag');
+    if (!notifTag) return;
+    noteNotificationOpened(notifTag);
+    params.delete('notif_tag');
+    const cleanQuery = params.toString();
+    const nextUrl = `${window.location.pathname}${cleanQuery ? `?${cleanQuery}` : ''}${window.location.hash || ''}`;
+    window.history.replaceState({}, '', nextUrl);
+  }, [noteNotificationOpened]);
+
+  // Synchronizacja przypomnień odebranych przez natywne powiadomienia Android (AlarmManager / FCM)
+  useEffect(() => {
+    const handleReminderHandled = (e) => {
+      const key = e?.detail?.key;
+      if (key) {
+        sentRemindersRef.current.add(key);
+      }
+    };
+    window.addEventListener('rp-reminder-handled', handleReminderHandled);
+    return () => window.removeEventListener('rp-reminder-handled', handleReminderHandled);
+  }, []);
+
   // Listener powiadomień Service Workera i nawigacji URL
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
     const handleSWMessage = (event) => {
       if (event.data?.type === 'NAVIGATE' && event.data.url) {
+        noteNotificationOpened(event.data.tag || null);
         try {
           const u = new URL(event.data.url, window.location.origin);
           const targetTab = u.searchParams.get('tab');
@@ -351,11 +403,16 @@ export default function App() {
       navigator.serviceWorker.addEventListener('message', handleSWMessage);
     }
     window.addEventListener('popstate', handlePopState);
-    const cleanupNativeNotif = initNotificationListeners((targetTab) => {
-      if (['today', 'calendar', 'tasks', 'shopping', 'notes', 'wall', 'budget', 'settings'].includes(targetTab)) {
-        setTab(targetTab);
+    const cleanupNativeNotif = initNotificationListeners(
+      (targetTab) => {
+        if (['today', 'calendar', 'tasks', 'shopping', 'notes', 'wall', 'budget', 'settings'].includes(targetTab)) {
+          setTab(targetTab);
+        }
+      },
+      (info) => {
+        noteNotificationOpened(info?.reminderKey || null);
       }
-    });
+    );
 
     if (isNativeApp()) {
       StatusBar.setStyle({ style: Style.Dark }).catch(() => {});
@@ -370,7 +427,7 @@ export default function App() {
       }
       window.removeEventListener('popstate', handlePopState);
     };
-  }, []);
+  }, [noteNotificationOpened]);
 
   // Load Profile & Family
   useEffect(() => {
@@ -424,19 +481,6 @@ export default function App() {
     loadUserMeta();
   }, [supabaseClient, session]);
 
-  const dataRef = useRef(null);
-  const profileRef = useRef(profile);
-  const sentRemindersRef = useRef(getInitialSentReminders());
-
-  const markReminderSent = useCallback((key) => {
-    sentRemindersRef.current.add(key);
-    try {
-      localStorage.setItem('rp_sent_reminders', JSON.stringify(Array.from(sentRemindersRef.current)));
-    } catch {
-      // Ignorujemy błędy localStorage
-    }
-  }, []);
-
   useEffect(() => {
     dataRef.current = data;
   }, [data]);
@@ -448,21 +492,29 @@ export default function App() {
   // Pomocnicza funkcja inteligentnego dostarczania powiadomień wewnątrz aplikacji:
   // - Zapisuje zdarzenie w Centrum Powiadomień (historia offline)
   // - W interfejsie użytkownika wyświetla Toast (z opcją przejścia do odpowiedniego menu)
-  // - Wyświetla lokalne powiadomienie systemowe (z przekierowaniem do odpowiedniego menu po kliknięciu)
+  // - Wyświetla lokalne powiadomienie systemowe tylko gdy aplikacja jest w tle (unikamy duplikatu po kliknięciu)
   const deliverNotification = useCallback((title, body, toastMsg, targetTab = null, tag = null) => {
     // 1. Zapis do Centrum Powiadomień
     addNotificationHistoryItem({ title, body, tab: targetTab });
 
+    // Jeśli użytkownik właśnie otworzył aplikację klikając w powiadomienie — nie pokazuj go ponownie
+    if (Date.now() < suppressNotifUntilRef.current) {
+      return;
+    }
+
     // 2. Toast w interfejsie aplikacji
     showToast(toastMsg || (body ? `${title}: ${body}` : title), targetTab);
 
-    // 3. Lokalne powiadomienie systemowe w telefonie/systemie
-    sendSystemNotification(title, {
-      body,
-      tab: targetTab,
-      url: `/?tab=${targetTab || 'today'}`,
-      ...(tag ? { tag } : {}),
-    });
+    // 3. Lokalne powiadomienie systemowe tylko gdy aplikacja nie jest widoczna na pierwszym planie
+    const isVisible = typeof document !== 'undefined' && document.visibilityState === 'visible';
+    if (!isVisible) {
+      sendSystemNotification(title, {
+        body,
+        tab: targetTab,
+        url: `/?tab=${targetTab || 'today'}`,
+        ...(tag ? { tag } : {}),
+      });
+    }
   }, []);
 
   // System sprawdzania i wysyłania przypomnień czasowych dla wydarzeń i zadań
@@ -500,6 +552,11 @@ export default function App() {
 
                 if (diffMs >= 0 && diffMs < 15 * 60 * 1000 && !sentRemindersRef.current.has(key)) {
                   markReminderSent(key);
+
+                  // Jeśli przypomnienie wybiło przed otwarciem aplikacji, zostało już dostarczone przez AlarmManager / Web Push
+                  if (reminderDate.getTime() < appMountedAtRef.current - 15000) {
+                    return;
+                  }
 
                   let labelText = 'O czasie wydarzenia';
                   if (reminderHours === 1) labelText = 'Za 1 godz.';
@@ -541,6 +598,11 @@ export default function App() {
 
               if (diffMs >= 0 && diffMs < 15 * 60 * 1000 && !sentRemindersRef.current.has(key)) {
                 markReminderSent(key);
+
+                // Jeśli przypomnienie wybiło przed otwarciem aplikacji, zostało już dostarczone przez AlarmManager / Web Push
+                if (reminderDate.getTime() < appMountedAtRef.current - 15000) {
+                  return;
+                }
 
                 let labelText = 'Termin zadania';
                 if (reminderHours === 1) labelText = 'Za 1 godz.';
@@ -590,6 +652,7 @@ export default function App() {
               const label =
                 reminderHours === 0 ? 'Teraz' : reminderHours === 24 ? 'Jutro' : `Za ${reminderHours} godz.`;
               upcoming.push({
+                key: `event_${ev.id}_${dateStr}_${reminderHours}_${timeStr}`,
                 title: 'Nadchodzące wydarzenie 🔔',
                 body: `${label}: "${ev.title}"${ev.time ? ' (' + ev.time + ')' : ''}`,
                 at: reminderAt,
@@ -617,6 +680,7 @@ export default function App() {
             const label =
               reminderHours === 0 ? 'Teraz' : reminderHours === 24 ? 'Jutro' : `Za ${reminderHours} godz.`;
             upcoming.push({
+              key: `task_${t.id}_${dateStr}_${reminderHours}_${timeStr}`,
               title: 'Przypomnienie o zadaniu 📝',
               body: `${label}: "${t.title}"`,
               at: reminderAt,

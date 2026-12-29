@@ -6,9 +6,41 @@ import { apiClient } from './api.js';
 
 const NATIVE_NOTIF_ENABLED_KEY = 'rp_native_notifications_enabled';
 const NATIVE_SCHEDULED_IDS_KEY = 'rp_native_scheduled_ids';
+const SENT_REMINDERS_KEY = 'rp_sent_reminders';
 const ANDROID_CHANNEL_ID = 'rodzinny_planer_default';
 let channelInitialized = false;
 let fcmInitialized = false;
+
+export function markReminderHandledLocally(reminderKey) {
+  if (!reminderKey || typeof window === 'undefined') return;
+  try {
+    const raw = localStorage.getItem(SENT_REMINDERS_KEY);
+    const list = raw ? JSON.parse(raw) : [];
+    const set = new Set(Array.isArray(list) ? list : []);
+    if (!set.has(reminderKey)) {
+      set.add(reminderKey);
+      const next = Array.from(set).slice(-300);
+      localStorage.setItem(SENT_REMINDERS_KEY, JSON.stringify(next));
+    }
+  } catch {
+    // Ignorujemy błędy localStorage
+  }
+  window.dispatchEvent(new CustomEvent('rp-reminder-handled', { detail: { key: reminderKey } }));
+}
+
+function extractTabFromData(data = {}) {
+  if (data?.tab && typeof data.tab === 'string') return data.tab;
+  if (data?.url && typeof data.url === 'string') {
+    try {
+      const parsed = new URL(data.url, 'https://localhost');
+      const tab = parsed.searchParams.get('tab');
+      if (tab) return tab;
+    } catch {
+      // Ignorujemy nieprawidłowy URL
+    }
+  }
+  return null;
+}
 
 export function isNativeApp() {
   try {
@@ -497,26 +529,61 @@ export async function sendSystemNotification(title, options = {}) {
 }
 
 /**
- * Rejestruje nasłuchiwanie kliknięcia w natywne powiadomienie Android (przekierowanie do zakładki)
+ * Rejestruje nasłuchiwanie odbioru i kliknięcia w natywne powiadomienia Android (Local + FCM)
  */
-export function initNotificationListeners(onNavigateTab) {
+export function initNotificationListeners(onNavigateTab, onNotificationOpened) {
   if (!isNativeApp()) return () => {};
-  let listenerHandle = null;
+  const handles = [];
+
+  LocalNotifications.addListener('localNotificationReceived', (notification) => {
+    const reminderKey = notification?.extra?.reminderKey;
+    if (reminderKey) {
+      markReminderHandledLocally(reminderKey);
+    }
+  })
+    .then((h) => handles.push(h))
+    .catch(() => {});
+
   LocalNotifications.addListener('localNotificationActionPerformed', (event) => {
-    const tab = event?.notification?.extra?.tab;
+    const extra = event?.notification?.extra || {};
+    const tab = extractTabFromData(extra);
+    const reminderKey = extra.reminderKey || null;
+    if (reminderKey) {
+      markReminderHandledLocally(reminderKey);
+    }
+    if (typeof onNotificationOpened === 'function') {
+      onNotificationOpened({ tab, reminderKey });
+    }
     if (tab && typeof onNavigateTab === 'function') {
       onNavigateTab(tab);
     }
   })
-    .then((handle) => {
-      listenerHandle = handle;
-    })
+    .then((h) => handles.push(h))
+    .catch(() => {});
+
+  PushNotifications.addListener('pushNotificationActionPerformed', (event) => {
+    const data = event?.notification?.data || {};
+    const tab = extractTabFromData(data);
+    const reminderKey = data.tag || data.reminderKey || null;
+    if (reminderKey) {
+      markReminderHandledLocally(reminderKey);
+    }
+    if (typeof onNotificationOpened === 'function') {
+      onNotificationOpened({ tab, reminderKey });
+    }
+    if (tab && typeof onNavigateTab === 'function') {
+      onNavigateTab(tab);
+    }
+  })
+    .then((h) => handles.push(h))
     .catch(() => {});
 
   return () => {
-    if (listenerHandle && typeof listenerHandle.remove === 'function') {
-      listenerHandle.remove().catch(() => {});
-    }
+    handles.forEach((h) => {
+      if (h && typeof h.remove === 'function') {
+        h.remove().catch(() => {});
+      }
+    });
   };
 }
 
@@ -572,7 +639,7 @@ export async function scheduleNativeReminders(reminders = []) {
         channelId: ANDROID_CHANNEL_ID,
         smallIcon: 'ic_launcher',
         schedule: { at: new Date(r.at), allowWhileIdle: true },
-        extra: { tab, url: `/?tab=${tab}` },
+        extra: { tab, url: `/?tab=${tab}`, reminderKey: r.key || null },
       };
     });
 
@@ -644,9 +711,16 @@ export async function initFcmPushIfConfigured(client = apiClient) {
     });
 
     await PushNotifications.addListener('pushNotificationReceived', async (notif) => {
+      const reminderKey = notif?.data?.tag || notif?.data?.reminderKey || null;
+      if (reminderKey) {
+        markReminderHandledLocally(reminderKey);
+      }
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        return;
+      }
       await sendSystemNotification(notif.title || 'Rodzinny Planer 🔔', {
         body: notif.body || '',
-        tab: notif.data?.tab || 'today',
+        tab: extractTabFromData(notif.data) || 'today',
       });
     });
 
